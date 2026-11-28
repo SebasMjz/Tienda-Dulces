@@ -11,6 +11,11 @@ import {
   Save,
   Clock,
   Zap,
+  ChevronDown,
+  ChevronUp,
+  AlertCircle,
+  Trash2,
+  Ban,
 } from 'lucide-react';
 import type { PrinterConfig, PaymentMethod } from '@/types';
 import { printInterceptorService } from '@/services/printInterceptorService';
@@ -25,7 +30,9 @@ export function PrinterInterceptorSettings() {
   const [loading, setLoading] = useState(false);
   const [printers, setPrinters] = useState<SystemPrinterItem[]>([]);
   const [configs, setConfigs] = useState<Record<string, PrinterConfig>>({});
+  const [expandedPrinters, setExpandedPrinters] = useState<Record<string, boolean>>({});
   const [savedSuccess, setSavedSuccess] = useState<string | null>(null);
+  const [pendingCount, setPendingCount] = useState<number>(0);
   const [simulating, setSimulating] = useState(false);
   const [simResult, setSimResult] = useState<string | null>(null);
 
@@ -39,12 +46,14 @@ export function PrinterInterceptorSettings() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [sysPrinters, savedConfigs] = await Promise.all([
+      const [sysPrinters, savedConfigs, pending] = await Promise.all([
         printInterceptorService.getSystemPrinters(),
         printInterceptorService.getConfigs(),
+        printInterceptorService.getPendingCount(),
       ]);
 
       setPrinters(sysPrinters);
+      setPendingCount(pending);
       if (sysPrinters.length > 0 && !simPrinter) {
         setSimPrinter(sysPrinters[0].name);
       }
@@ -98,6 +107,28 @@ export function PrinterInterceptorSettings() {
     });
   };
 
+  const handleTogglePrinter = async (printerName: string, enabled: boolean) => {
+    const current = configs[printerName];
+    if (!current) return;
+    const updated: PrinterConfig = {
+      ...current,
+      isEnabled: enabled,
+      updatedAt: new Date().toISOString(),
+    };
+    setConfigs((prev) => ({
+      ...prev,
+      [printerName]: updated,
+    }));
+    try {
+      await printInterceptorService.saveConfig(updated);
+      await printInterceptorService.syncMonitoredPrinters();
+      setSavedSuccess(printerName);
+      setTimeout(() => setSavedSuccess(null), 2500);
+    } catch (err) {
+      console.error('Error guardando estado de impresora:', err);
+    }
+  };
+
   const handleSavePrinter = async (printerName: string) => {
     const cfg = configs[printerName];
     if (!cfg) return;
@@ -111,23 +142,46 @@ export function PrinterInterceptorSettings() {
     }
   };
 
+  const handleVoidAllPending = async () => {
+    const ok = window.confirm('¿Deseas marcar todos los trabajos pendientes como ANULADOS? Ninguno será eliminado.');
+    if (!ok) return;
+    try {
+      await printInterceptorService.discardAllPending();
+      setPendingCount(0);
+    } catch (err) {
+      console.error('Error anulando cola de impresiones:', err);
+    }
+  };
+
+  const isExpanded = (printerName: string) => {
+    if (expandedPrinters[printerName] !== undefined) {
+      return expandedPrinters[printerName];
+    }
+    return true;
+  };
+
   const handleSimulatePrint = async () => {
     if (!simPrinter) return;
     setSimulating(true);
     setSimResult(null);
     try {
-      const res = await printInterceptorService.handleCapturedJob({
-        jobId: Math.floor(1000 + Math.random() * 9000),
-        printerName: simPrinter,
-        documentName: simDocName || 'Documento sin título',
-        pages: Number(simPages) || 1,
-        isColor: simIsColor,
-        paperSize: simPaper,
-      });
+      const res = await printInterceptorService.handleCapturedJob(
+        {
+          jobId: Math.floor(1000 + Math.random() * 9000),
+          printerName: simPrinter,
+          documentName: simDocName || 'Documento sin título',
+          pages: Number(simPages) || 1,
+          isColor: simIsColor,
+          paperSize: simPaper,
+        },
+        true
+      );
+
+      printInterceptorService.getPendingCount().then(setPendingCount);
 
       if (!res.handled) {
         setSimResult(
-          `La impresora "${simPrinter}" no está habilitada. Actívala e ingresa sus tarifas antes de simular.`
+          `La impresora "${simPrinter}" no está habilitada. Actívala arriba para que capture impresiones.`
         );
       } else if (res.mode === 'direct') {
         setSimResult(
@@ -135,7 +189,7 @@ export function PrinterInterceptorSettings() {
         );
       } else {
         setSimResult(
-          `🔔 Trabajo registrado en la Cola de Cobro Pendiente del POS por Bs ${res.job?.totalPrice.toFixed(2)}. Ve a "Terminal de venta" para cobrarlo.`
+          `🔔 ¡Alerta disparada! Trabajo registrado en la Cola de Cobro por Bs ${res.job?.totalPrice.toFixed(2)}. Revisa la notificación emergente en pantalla para registrarlo o cobrarlo.`
         );
       }
     } catch (err: unknown) {
@@ -182,6 +236,31 @@ export function PrinterInterceptorSettings() {
         </div>
       </div>
 
+      {/* Banner de trabajos pendientes si existen */}
+      {pendingCount > 0 && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900 shadow-sm animate-fade-in">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-amber-200/70 flex items-center justify-center text-amber-800 shrink-0">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold">Hay {pendingCount} trabajo(s) en espera de cobro en el Terminal POS</p>
+              <p className="text-xs text-amber-700">
+                Las impresiones capturadas se declaran y cobran en el Punto de Venta. No se eliminan; puedes anular la cola si no correspondieron a clientes.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleVoidAllPending}
+            className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md shadow-rose-600/20 transition-all flex items-center gap-2 shrink-0 self-start sm:self-auto cursor-pointer"
+          >
+            <Ban className="w-4 h-4" />
+            Anular pendientes
+          </button>
+        </div>
+      )}
+
       {/* Lista de impresoras detectadas */}
       <div className="space-y-4">
         <div className="flex items-center justify-between px-1">
@@ -209,6 +288,7 @@ export function PrinterInterceptorSettings() {
               if (!cfg) return null;
               const isEnabled = cfg.isEnabled;
               const isSaved = savedSuccess === p.name;
+              const expanded = isExpanded(p.name);
 
               return (
                 <div
@@ -251,32 +331,59 @@ export function PrinterInterceptorSettings() {
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
                           {isEnabled
-                            ? 'Captura de ventas activa · Se auditan todas las impresiones enviadas'
-                            : 'Monitoreo desactivado para esta impresora'}
+                            ? '🟢 Captura de ventas activa · Se auditan todas las impresiones enviadas'
+                            : '⚪ Monitoreo desactivado para esta impresora'}
                         </p>
                       </div>
                     </div>
 
-                    {/* Toggle de activación */}
+                    {/* Toggle de activación y botón de expandir */}
                     <div className="flex items-center gap-3 self-end sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedPrinters((prev) => ({
+                            ...prev,
+                            [p.name]: !expanded,
+                          }))
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <span>{expanded ? 'Ocultar tarifas' : 'Configurar tarifas'}</span>
+                        {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </button>
+
                       <label className="relative inline-flex items-center cursor-pointer">
                         <input
                           type="checkbox"
                           checked={isEnabled}
-                          onChange={(e) => handleUpdateConfig(p.name, { isEnabled: e.target.checked })}
+                          onChange={(e) => handleTogglePrinter(p.name, e.target.checked)}
                           className="sr-only peer"
                         />
                         <div className="w-12 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
                       </label>
-                      <span className="text-xs font-bold text-slate-700">
+                      <span
+                        className={`text-xs font-bold px-2 py-0.5 rounded-md ${
+                          isEnabled ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
                         {isEnabled ? 'Activada' : 'Inactiva'}
                       </span>
                     </div>
                   </div>
 
-                  {/* Panel de configuración si está activada */}
-                  {isEnabled && (
+                  {/* Panel de configuración expandible */}
+                  {expanded && (
                     <div className="p-6 space-y-6 bg-slate-50/50 rounded-b-3xl">
+                      {!isEnabled && (
+                        <div className="p-3.5 rounded-2xl bg-slate-100/90 border border-slate-200 flex items-center gap-2.5 text-xs text-slate-600">
+                          <AlertCircle className="w-4 h-4 text-slate-500 shrink-0" />
+                          <span>
+                            Impresora actualmente <strong>inactiva</strong>. El monitoreo de impresiones está pausado. Puedes ajustar sus tarifas a continuación y activar el interruptor superior cuando desees ponerla en marcha.
+                          </span>
+                        </div>
+                      )}
+
                       {/* Modo de comportamiento */}
                       <div>
                         <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
@@ -300,8 +407,7 @@ export function PrinterInterceptorSettings() {
                               </span>
                             </div>
                             <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                              Crea una orden en espera en el POS. El cajero revisa, selecciona el método de pago y cobra
-                              al cliente en ventanilla. Impide cerrar caja si hay pendientes.
+                              Crea una orden en espera en el Punto de Venta (POS). El cajero visualiza la notificación, declara si el cliente paga en Efectivo, Tarjeta o QR y cobra la venta.
                             </p>
                           </button>
 
@@ -320,7 +426,7 @@ export function PrinterInterceptorSettings() {
                             </div>
                             <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
                               Cierra la venta de inmediato y registra el cobro en el turno actual con el método de pago
-                              predeterminado configurado.
+                              predeterminado configurado, de forma 100% desatendida.
                             </p>
                           </button>
                         </div>
@@ -370,7 +476,7 @@ export function PrinterInterceptorSettings() {
                             <div className="grid grid-cols-2 gap-2">
                               <div>
                                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                                  B/N (Bs)
+                                   B/N (Bs)
                                 </label>
                                 <input
                                   type="number"
@@ -488,7 +594,7 @@ export function PrinterInterceptorSettings() {
                         <div className="text-xs text-slate-400">
                           {isSaved && (
                             <span className="text-emerald-600 font-bold flex items-center gap-1 animate-fade-in">
-                              <CheckCircle2 className="w-4 h-4" /> Configuración guardada y activa en el interceptor
+                              <CheckCircle2 className="w-4 h-4" /> Parámetros guardados y sincronizados correctamente
                             </span>
                           )}
                         </div>
@@ -496,7 +602,7 @@ export function PrinterInterceptorSettings() {
                         <button
                           type="button"
                           onClick={() => handleSavePrinter(p.name)}
-                          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md shadow-indigo-600/20 transition-all flex items-center gap-2"
+                          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md shadow-indigo-600/20 transition-all flex items-center gap-2 cursor-pointer"
                         >
                           <Save className="w-4 h-4" />
                           Guardar Parámetros de {p.name}

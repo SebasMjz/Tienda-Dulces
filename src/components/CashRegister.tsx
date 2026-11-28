@@ -32,6 +32,12 @@ import {
   ChevronRight,
   PackageMinus,
   Sparkles,
+  Check,
+  PackageCheck,
+  ClipboardCheck,
+  ArrowRight,
+  ArrowLeftRight,
+  Boxes,
 } from 'lucide-react';
 import type {
   CashShift,
@@ -43,7 +49,7 @@ import type {
   AuditLog,
   Product,
 } from '@/types';
-import { BS_DENOMINATIONS } from '@/constants';
+import { BS_DENOMINATIONS, CATEGORIES, CATEGORY_COLORS, CATEGORY_PILL_BG } from '@/constants';
 import { formatBs } from '@/utils/currency';
 import { auditService } from '@/services/auditService';
 import { printService } from '@/services/printService';
@@ -58,6 +64,7 @@ interface CashRegisterProps {
   enabledPayments: EnabledPayments;
   transactions?: Transaction[];
   products?: Product[];
+  categories?: string[];
   onProductWithdrawal?: (productId: string, quantity: number, reason: string) => Promise<void>;
   onCancelSale?: (transactionId: string, reason: string) => Promise<void>;
   onUpdateSale?: (
@@ -107,6 +114,7 @@ export function CashRegister({
   enabledPayments,
   transactions = [],
   products = [],
+  categories,
   onProductWithdrawal,
   onCancelSale,
   onUpdateSale,
@@ -119,12 +127,20 @@ export function CashRegister({
   const [showDeclaration, setShowDeclaration] = useState(false);
   const [notesError, setNotesError] = useState(false);
 
+  // Estados para el flujo de Declaración y Cierre en Pantalla Completa
+  const [closingStep, setClosingStep] = useState<1 | 2>(1);
+  const [stockSearch, setStockSearch] = useState('');
+  const [stockCategory, setStockCategory] = useState<string>('Todas');
+  const [stockConfirmations, setStockConfirmations] = useState<
+    Record<string, { confirmed: boolean; physicalStock: number }>
+  >({});
+
   // Estados de arqueo en vivo
   const [denoms, setDenoms] = useState<DenominationCount[]>(
     BS_DENOMINATIONS.map((d) => ({ ...d, quantity: 0 }))
   );
   const [manualCount, setManualCount] = useState('');
-  const [useManual, setUseManual] = useState(false);
+  const [useManual, setUseManual] = useState(true);
   const [countedCard, setCountedCard] = useState('');
   const [countedQr, setCountedQr] = useState('');
   const [cardReference, setCardReference] = useState('');
@@ -205,8 +221,97 @@ export function CashRegister({
   const totalCounted = round2(counted + countedCardNum + countedQrNum);
 
   const isUnbalanced = totalDifference !== 0;
-  const canOperate = currentUser.role !== 'Cajero' || shift?.status === 'Abierta';
+  const isShiftOpen = shift?.status === 'Abierta';
+  const canOperate = currentUser.role !== 'Cajero' || isShiftOpen;
   const isAdmin = currentUser.role === 'Administrador';
+
+  const baseCategories = categories && categories.length > 0 ? categories : CATEGORIES;
+  const physicalCategories = useMemo(
+    () => baseCategories.filter((c) => c !== 'Servicios'),
+    [baseCategories]
+  );
+
+  const physicalProducts = useMemo(() => {
+    return products.filter((p) => !p.isService && p.category !== 'Servicios');
+  }, [products]);
+
+  // Inicializar confirmaciones cuando se abre la declaración
+  useEffect(() => {
+    if (showDeclaration && physicalProducts.length > 0) {
+      setStockConfirmations((prev) => {
+        const next = { ...prev };
+        let hasChanges = false;
+        for (const p of physicalProducts) {
+          if (!next[p.id]) {
+            next[p.id] = { confirmed: false, physicalStock: p.stock };
+            hasChanges = true;
+          }
+        }
+        return hasChanges ? next : prev;
+      });
+    }
+  }, [showDeclaration, physicalProducts]);
+
+  const filteredStockProducts = useMemo(() => {
+    return physicalProducts.filter((p) => {
+      const matchCat = stockCategory === 'Todas' || p.category === stockCategory;
+      const matchSearch =
+        !stockSearch.trim() ||
+        p.name.toLowerCase().includes(stockSearch.toLowerCase()) ||
+        (p.sku && p.sku.toLowerCase().includes(stockSearch.toLowerCase()));
+      return matchCat && matchSearch;
+    });
+  }, [physicalProducts, stockCategory, stockSearch]);
+
+  const confirmedStockCount = useMemo(() => {
+    return physicalProducts.filter((p) => stockConfirmations[p.id]?.confirmed).length;
+  }, [physicalProducts, stockConfirmations]);
+
+  const allStockConfirmed = physicalProducts.length > 0 && confirmedStockCount === physicalProducts.length;
+
+  const stockDiscrepancies = useMemo(() => {
+    return physicalProducts.filter((p) => {
+      const conf = stockConfirmations[p.id];
+      if (!conf) return false;
+      return conf.confirmed && conf.physicalStock !== p.stock;
+    });
+  }, [physicalProducts, stockConfirmations]);
+
+  const handleConfirmAllStock = () => {
+    const updated: Record<string, { confirmed: boolean; physicalStock: number }> = {};
+    for (const p of physicalProducts) {
+      updated[p.id] = {
+        confirmed: true,
+        physicalStock: stockConfirmations[p.id]?.physicalStock ?? p.stock,
+      };
+    }
+    setStockConfirmations(updated);
+  };
+
+  const handleToggleStockConfirm = (p: Product) => {
+    setStockConfirmations((prev) => {
+      const cur = prev[p.id];
+      const isConf = Boolean(cur?.confirmed);
+      return {
+        ...prev,
+        [p.id]: {
+          confirmed: !isConf,
+          physicalStock: cur ? cur.physicalStock : p.stock,
+        },
+      };
+    });
+  };
+
+  const handleUpdatePhysicalQty = (p: Product, qty: number) => {
+    const safeQty = Math.max(0, qty);
+    setStockConfirmations((prev) => ({
+      ...prev,
+      [p.id]: {
+        confirmed: true,
+        physicalStock: safeQty,
+      },
+    }));
+  };
 
   const currentShiftTransactions = useMemo(() => {
     if (!shift) return [];
@@ -283,10 +388,12 @@ export function CashRegister({
     try {
       const pendingCount = await printInterceptorService.getPendingCount();
       if (pendingCount > 0) {
-        alert(
-          `⚠️ BLOQUEO DE CIERRE DE CAJA:\n\nExisten ${pendingCount} trabajo(s) de impresión pendiente(s) de cobro.\n\nPor políticas de auditoría y cuadre, debes cobrarlos en la Terminal de Venta o descartarlos antes de poder cerrar el turno.`
+        const proceed = window.confirm(
+          `Atención: Existen ${pendingCount} trabajo(s) de impresión pendiente(s) de cobro en el POS.\n\n¿Deseas cerrar el turno de todos modos? Las impresiones permanecerán activas para el siguiente turno (no se eliminan ni descartan).`
         );
-        return;
+        if (!proceed) {
+          return;
+        }
       }
     } catch (e) {
       console.warn('Error verificando impresiones pendientes:', e);
@@ -302,23 +409,20 @@ export function CashRegister({
 
   const handleCloseShift = async () => {
     if (!shift) return;
-    try {
-      const pendingCount = await printInterceptorService.getPendingCount();
-      if (pendingCount > 0) {
-        alert(
-          `⚠️ BLOQUEO DE CIERRE: Existen ${pendingCount} trabajo(s) de impresión pendientes. Debes cobrarlos o descartarlos primero.`
-        );
-        return;
-      }
-    } catch (e) {
-      console.warn('Error verificando impresiones pendientes:', e);
+
+    let stockNotesPart = '';
+    if (stockDiscrepancies.length > 0) {
+      const discList = stockDiscrepancies
+        .map((p) => `${p.name} (Sistema: ${p.stock} pzs, Físico: ${stockConfirmations[p.id].physicalStock} pzs)`)
+        .join(', ');
+      stockNotesPart = ` | Discrepancias en Arqueo Físico de Stock: ${discList}`;
     }
 
     const finalNotes = notes.trim()
-      ? notes.trim()
+      ? `${notes.trim()}${stockNotesPart}`
       : isUnbalanced
-      ? 'Descuadre no especificado'
-      : 'Arqueo cuadrado, sin observaciones.';
+      ? `Descuadre no especificado${stockNotesPart}`
+      : `Arqueo cuadrado, sin observaciones.${stockNotesPart}`;
 
     const closed: CashShift = {
       ...shift,
@@ -343,6 +447,8 @@ export function CashRegister({
     setClosedOk(true);
     setShowConfirmClose(false);
     setShowDeclaration(false);
+    setClosingStep(1);
+    setStockConfirmations({});
     setNotes('');
     setNotesError(false);
     setManualCount('');
@@ -354,7 +460,7 @@ export function CashRegister({
 
     auditService.log(
       'CIERRE_CAJA',
-      `Cierre de turno en ${closed.cashRegister} por ${currentUser.name}. Declarado: ${formatBs(totalCounted)} | Esperado: ${formatBs(totalExpected)} | Diferencia: ${formatBs(totalDifference)}. Notas: ${closed.notes}`,
+      `Cierre de turno en ${closed.cashRegister} por ${currentUser.name}. Declarado: ${formatBs(totalCounted)} | Esperado: ${formatBs(totalExpected)} | Diferencia: ${formatBs(totalDifference)}. Stock verificado: ${confirmedStockCount}/${physicalProducts.length}. Notas: ${closed.notes}`,
       currentUser.name,
       'shift',
       closed.id
@@ -402,6 +508,12 @@ export function CashRegister({
 
   const handleConfirmReopen = async () => {
     if (!reopenTargetShift || !reopenReason.trim() || !onReopenShift) return;
+    if (isShiftOpen && shift && shift.id !== reopenTargetShift.id) {
+      alert(
+        `Operación rechazada: Ya existe una caja abierta actualmente (${shift.cashRegister}, cajero: ${shift.cashier}).\n\nDebes arquear y cerrar la caja activa antes de poder reabrir un turno anterior.`
+      );
+      return;
+    }
     setIsReopening(true);
     try {
       await onReopenShift(reopenTargetShift.id, reopenReason.trim());
@@ -474,7 +586,15 @@ export function CashRegister({
         currentUser={currentUser}
         isAdmin={isAdmin}
         onBack={() => setInspectingShift(null)}
-        onReopenClick={(s) => setReopenTargetShift(s)}
+        onReopenClick={(s) => {
+          if (isShiftOpen) {
+            alert(
+              `No es posible reabrir una caja anterior mientras haya un turno abierto (${shift?.cashRegister}, cajero: ${shift?.cashier}).\n\nPrimero debes arquear y cerrar la caja activa.`
+            );
+            return;
+          }
+          setReopenTargetShift(s);
+        }}
         onCancelSaleClick={(t) => setCancellingTx(t)}
         onEditSaleClick={(t) => {
           setEditingTx(t);
@@ -610,10 +730,9 @@ export function CashRegister({
                   {enabledPayments.card && <SummaryCard label="Tarjeta esperada" value={formatBs(totals.card)} />}
                 </div>
 
-                {/* Grid adaptable */}
-                <div className={showDeclaration ? 'grid grid-cols-1 xl:grid-cols-3 gap-6 animate-fade-in' : 'space-y-6'}>
+                <div className="space-y-6">
                   {/* Contenedor Principal: VENTAS Y MOVIMIENTOS */}
-                  <div className={showDeclaration ? 'xl:col-span-2 space-y-6' : 'w-full space-y-6'}>
+                  <div className="w-full space-y-6">
                     <div className="bg-white rounded-2xl border border-rose-100 p-5 shadow-sm">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100">
                         <div>
@@ -630,19 +749,18 @@ export function CashRegister({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setShowDeclaration(!showDeclaration)}
-                            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-sm ${
-                              showDeclaration
-                                ? 'bg-slate-800 text-white hover:bg-slate-900'
-                                : 'bg-gradient-to-r from-emerald-600 to-emerald-700 text-white hover:from-emerald-700 shadow-emerald-200'
-                            }`}
+                            onClick={() => {
+                              setShowDeclaration(true);
+                              setClosingStep(1);
+                            }}
+                            className="px-4 py-2.5 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-2 cursor-pointer shadow-md bg-gradient-to-r from-emerald-600 via-emerald-700 to-teal-800 text-white hover:from-emerald-700 hover:to-teal-900 shadow-emerald-600/20"
                           >
-                            <Calculator className="w-3.5 h-3.5" />
-                            {showDeclaration ? 'Ocultar Declaración' : 'Declarar Caja para Cerrar'}
+                            <Lock className="w-3.5 h-3.5" />
+                            Declarar Caja y Cerrar Turno
                           </button>
                           <button
                             onClick={() => setInspectingShift(shift)}
-                            className="px-3.5 py-2 rounded-xl bg-rose-50 text-brand-600 hover:bg-rose-100 text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer"
+                            className="px-3.5 py-2.5 rounded-xl bg-rose-50 text-brand-600 hover:bg-rose-100 text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             Pantalla Completa
@@ -665,304 +783,8 @@ export function CashRegister({
                       />
                     </div>
 
-                    {/* Movimientos manuales del turno (Efectivo y Productos) */}
-                    <div className="bg-white rounded-2xl border border-rose-100 p-5 shadow-sm">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-800">Movimientos de Caja & Retiro de Productos</h3>
-                          <p className="text-xs text-slate-400">Ingresos, retiros de dinero, gastos y mermas/degustación de productos declarados</p>
-                        </div>
-                        {canOperate && (
-                          <div className="flex flex-wrap gap-2">
-                            <OpButton label="Ingreso Dinero" icon={Plus} color="emerald" onClick={() => setShowMovementModal('Ingreso')} />
-                            <OpButton label="Retiro Dinero" icon={Minus} color="orange" onClick={() => setShowMovementModal('Retiro')} />
-                            <OpButton label="Gasto Efectivo" icon={Receipt} color="red" onClick={() => setShowMovementModal('Gasto')} />
-                            <OpButton label="Retirar Producto" icon={PackageMinus} color="purple" onClick={() => setShowMovementModal('Producto')} />
-                          </div>
-                        )}
-                      </div>
 
-                      <div className="space-y-2 max-h-56 overflow-y-auto">
-                        {[...shift.movements].reverse().map((m) => {
-                          const isProduct = m.movementKind === 'producto';
-
-                          return (
-                            <div key={m.id} className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100/70 transition-colors">
-                              <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                                isProduct
-                                  ? 'bg-purple-100 text-purple-600'
-                                  : m.amount >= 0
-                                  ? 'bg-emerald-100 text-emerald-600'
-                                  : 'bg-rose-100 text-rose-600'
-                              }`}>
-                                {isProduct ? (
-                                  <PackageMinus className="w-3.5 h-3.5" />
-                                ) : m.amount >= 0 ? (
-                                  <TrendingUp className="w-3.5 h-3.5" />
-                                ) : (
-                                  <TrendingDown className="w-3.5 h-3.5" />
-                                )}
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <p className="text-xs font-semibold text-slate-700 truncate">{m.description}</p>
-                                <p className="text-[10px] text-slate-400">
-                                  {m.time} · {m.type}{isProduct ? ' (Mercadería/Inventario)' : m.paymentMethod ? ` · ${m.paymentMethod}` : ''} · Por {m.user}
-                                </p>
-                              </div>
-                              <span className={`text-xs font-bold ${
-                                isProduct
-                                  ? 'text-purple-600'
-                                  : m.amount >= 0
-                                  ? 'text-emerald-600'
-                                  : 'text-rose-600'
-                              }`}>
-                                {isProduct ? 'Inventario' : `${m.amount >= 0 ? '+' : ''}${formatBs(m.amount)}`}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
                   </div>
-
-                  {/* Panel Lateral: DECLARACIÓN DE ARQUEO Y CIERRE DE CAJA */}
-                  {showDeclaration && (
-                    <div className="bg-white rounded-2xl border border-rose-100 p-5 h-fit shadow-sm animate-scale-in">
-                      <div className="flex items-center justify-between mb-1">
-                        <div className="flex items-center gap-2">
-                          <Calculator className="w-5 h-5 text-brand-600" />
-                          <h3 className="text-base font-bold text-slate-800">Declaración del Arqueo (Bs)</h3>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowDeclaration(false)}
-                          className="w-7 h-7 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-400 cursor-pointer"
-                          title="Ocultar declaración"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <p className="text-xs text-slate-400 mb-4">Declara lo contado físicamente en caja para cerrar turno</p>
-
-                      {/* 1. Efectivo */}
-                      <div className="rounded-2xl border border-slate-200 overflow-hidden mb-3">
-                        <div className="flex items-center justify-between px-3.5 py-2 bg-emerald-50">
-                          <div className="flex items-center gap-2">
-                            <Banknote className="w-4 h-4 text-emerald-600" />
-                            <span className="text-xs font-bold text-emerald-800">Efectivo en Cajón</span>
-                          </div>
-                          <span className="text-xs font-bold text-emerald-700">{formatBs(counted)}</span>
-                        </div>
-                        <div className="p-3 space-y-2.5">
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setUseManual(false)}
-                              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                !useManual ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                              }`}
-                            >
-                              Por corte/billete
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setUseManual(true)}
-                              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                useManual ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                              }`}
-                            >
-                              Monto directo
-                            </button>
-                          </div>
-
-                          {!useManual ? (
-                            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
-                              {denoms.map((d) => (
-                                <div key={d.value} className="flex items-center gap-2 p-1.5 rounded-xl bg-slate-50 text-xs">
-                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 w-16 text-center ${
-                                    d.kind === 'Billete' ? 'bg-emerald-100 text-emerald-700' : 'bg-sky-100 text-sky-700'
-                                  }`}>
-                                    {d.label}
-                                  </span>
-                                  <div className="flex items-center gap-1 flex-1 justify-end">
-                                    <button
-                                      type="button"
-                                      onClick={() => setQty(d.value, d.quantity - 1)}
-                                      className="w-6 h-6 rounded bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100"
-                                    >
-                                      -
-                                    </button>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      value={d.quantity || ''}
-                                      placeholder="0"
-                                      onChange={(e) => setQty(d.value, parseInt(e.target.value) || 0)}
-                                      className="w-12 text-center text-xs font-bold px-1 py-1 rounded bg-white border border-slate-200 outline-none focus:ring-1 focus:ring-brand-400"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => setQty(d.value, d.quantity + 1)}
-                                      className="w-6 h-6 rounded bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100"
-                                    >
-                                      +
-                                    </button>
-                                  </div>
-                                  <span className="text-xs font-semibold text-slate-600 w-16 text-right shrink-0">
-                                    {formatBs(d.value * d.quantity)}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                              <Banknote className="w-4 h-4 text-slate-400" />
-                              <input
-                                type="number"
-                                value={manualCount}
-                                onChange={(e) => setManualCount(e.target.value)}
-                                placeholder="Efectivo total en Bs"
-                                className="flex-1 bg-transparent text-base font-bold text-slate-700 outline-none"
-                              />
-                            </div>
-                          )}
-
-                          <MethodDiffRow expected={expected} counted={counted} diff={difference} />
-                        </div>
-                      </div>
-
-                      {/* 2. QR */}
-                      {enabledPayments.qr && (
-                        <div className="rounded-2xl border border-slate-200 overflow-hidden mb-3">
-                          <div className="flex items-center justify-between px-3.5 py-2 bg-pink-50">
-                            <div className="flex items-center gap-2">
-                              <QrCode className="w-4 h-4 text-pink-600" />
-                              <span className="text-xs font-bold text-pink-800">QR / Transferencia</span>
-                            </div>
-                            <span className="text-xs font-bold text-pink-700">{formatBs(countedQrNum)}</span>
-                          </div>
-                          <div className="p-3 space-y-2">
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Monto según comprobante/app (Bs)</label>
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={countedQr}
-                                onChange={(e) => setCountedQr(e.target.value)}
-                                placeholder="0.00"
-                                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 outline-none focus:ring-1 focus:ring-brand-400"
-                              />
-                            </div>
-                            <MethodDiffRow expected={expectedQr} counted={countedQrNum} diff={qrDifference} />
-                          </div>
-                        </div>
-                      )}
-
-                      {/* 3. Tarjeta */}
-                      {enabledPayments.card && (
-                        <div className="rounded-2xl border border-slate-200 overflow-hidden mb-3">
-                          <div className="flex items-center justify-between px-3.5 py-2 bg-sky-50">
-                            <div className="flex items-center gap-2">
-                              <CreditCard className="w-4 h-4 text-sky-600" />
-                              <span className="text-xs font-bold text-sky-800">Tarjeta / POS</span>
-                            </div>
-                            <span className="text-xs font-bold text-sky-700">{formatBs(countedCardNum)}</span>
-                          </div>
-                          <div className="p-3 space-y-2">
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Monto según voucher / cierre POS (Bs)</label>
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={countedCard}
-                                onChange={(e) => setCountedCard(e.target.value)}
-                                placeholder="0.00"
-                                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 outline-none focus:ring-1 focus:ring-brand-400"
-                              />
-                            </div>
-                            <MethodDiffRow expected={expectedCard} counted={countedCardNum} diff={cardDifference} />
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Resumen Total */}
-                      <div className="space-y-1.5 text-xs border-t border-dashed border-slate-200 pt-3">
-                        <div className="flex justify-between text-slate-500">
-                          <span className="flex items-center gap-1"><Coins className="w-3.5 h-3.5" /> Total Esperado:</span>
-                          <span className="font-bold text-slate-700">{formatBs(totalExpected)}</span>
-                        </div>
-                        <div className="flex justify-between text-slate-500">
-                          <span className="flex items-center gap-1"><Banknote className="w-3.5 h-3.5" /> Total Declarado:</span>
-                          <span className="font-bold text-slate-700">{formatBs(totalCounted)}</span>
-                        </div>
-                        <div className={`flex items-center justify-between p-2.5 rounded-xl font-bold ${
-                          totalDifference === 0
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : totalDifference > 0
-                            ? 'bg-sky-50 text-sky-700 border border-sky-200'
-                            : 'bg-rose-50 text-rose-600 border border-rose-200'
-                        }`}>
-                          <span className="text-xs flex items-center gap-1.5">
-                            {totalDifference === 0 ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
-                            Diferencia Final:
-                          </span>
-                          <span>{totalDifference > 0 ? '+' : ''}{formatBs(totalDifference)}</span>
-                        </div>
-                      </div>
-
-                      {/* Observaciones con validación obligatoria si no cuadra */}
-                      <div className="mt-3">
-                        <div className="flex items-center justify-between mb-1">
-                          <label className={`block text-[11px] font-bold ${isUnbalanced ? 'text-rose-700' : 'text-slate-600'}`}>
-                            Observaciones del Arqueo {isUnbalanced ? '* (Obligatorio por descuadre)' : '(Opcional)'}
-                          </label>
-                          {isUnbalanced && (
-                            <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
-                              {totalDifference > 0 ? 'Sobrante +' : 'Faltante '}{formatBs(totalDifference)}
-                            </span>
-                          )}
-                        </div>
-                        <textarea
-                          value={notes}
-                          onChange={(e) => {
-                            setNotes(e.target.value);
-                            if (e.target.value.trim()) setNotesError(false);
-                          }}
-                          placeholder={
-                            isUnbalanced
-                              ? '⚠️ Explica obligatoriamente el motivo del faltante o sobrante de caja...'
-                              : 'Ej: arqueo conforme, sin observaciones...'
-                          }
-                          rows={2}
-                          className={`w-full px-3 py-2 rounded-xl bg-slate-50 border text-xs text-slate-700 outline-none resize-none transition-all ${
-                            notesError && isUnbalanced
-                              ? 'border-rose-400 ring-2 ring-rose-200 bg-rose-50/20'
-                              : 'border-slate-200 focus:ring-1 focus:ring-brand-400'
-                          }`}
-                        />
-                        {notesError && isUnbalanced && (
-                          <p className="text-[11px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
-                            <AlertTriangle className="w-3.5 h-3.5" />
-                            La caja no cuadra. Es obligatorio ingresar un motivo para poder cerrarla.
-                          </p>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleTryCloseShift}
-                        className="w-full mt-4 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-200 hover:from-emerald-700 hover:to-emerald-800 transition-all flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Lock className="w-4 h-4" />
-                        Cerrar Caja · Declara {formatBs(totalCounted)}
-                      </button>
-                      <p className="text-[10px] text-slate-400 text-center mt-2">
-                        El cierre archivará este arqueo con fecha, usuario y auditoría inmutable.
-                      </p>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
@@ -1060,9 +882,25 @@ export function CashRegister({
                           {isAdmin && (
                             <button
                               type="button"
-                              title="Reabrir caja para correcciones de ventas"
-                              onClick={() => setReopenTargetShift(s)}
-                              className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 transition-colors cursor-pointer"
+                              title={
+                                isShiftOpen
+                                  ? 'No es posible reabrir una caja anterior mientras haya un turno abierto'
+                                  : 'Reabrir caja para correcciones de ventas'
+                              }
+                              onClick={() => {
+                                if (isShiftOpen) {
+                                  alert(
+                                    `No puedes reabrir esta caja anterior porque actualmente existe una caja abierta (${shift?.cashRegister}, cajero: ${shift?.cashier}).\n\nDebes arquear y cerrar la caja actual antes de reabrir un turno previo.`
+                                  );
+                                  return;
+                                }
+                                setReopenTargetShift(s);
+                              }}
+                              className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                                isShiftOpen
+                                  ? 'bg-slate-100 text-slate-400 border-slate-200'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'
+                              }`}
                             >
                               <LockOpen className="w-4 h-4" />
                             </button>
@@ -1235,7 +1073,693 @@ export function CashRegister({
 
       {/* ── MODALES COMPLEMENTARIOS ── */}
 
-      {/* 1. Modal Registrar Movimiento (Dinero o Retiro de Producto) */}
+      {/* 0. Declaración de Stock Físico y Cierre de Turno (Ventana Completa) */}
+      {showDeclaration && shift && (
+        <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col overflow-hidden animate-fade-in text-slate-800">
+          {/* Header Edge-to-Edge */}
+          <header className="bg-white border-b border-slate-200 px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shrink-0 shadow-sm">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-500 to-brand-600 text-white flex items-center justify-center shadow-md shadow-brand-500/20 shrink-0">
+                  <Vault className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-lg font-black text-slate-900 tracking-tight">
+                      Declaración y Arqueo para Cierre de Turno
+                    </h2>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      Turno Activo
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {shift.cashRegister} · {shift.branch} · Cajero: <strong className="text-slate-700">{shift.cashier}</strong> · Abierta a las {shift.openingTime}
+                  </p>
+                </div>
+              </div>
+
+              {/* Step indicator */}
+              <div className="flex items-center gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200 self-start md:self-center">
+                <button
+                  type="button"
+                  onClick={() => setClosingStep(1)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+                    closingStep === 1
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black ${
+                      closingStep === 1 ? 'bg-brand-500 text-white' : 'bg-slate-300 text-slate-700'
+                    }`}
+                  >
+                    1
+                  </div>
+                  <span>1. Conteo de Stock Físico</span>
+                  {allStockConfirmed && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+                </button>
+
+                <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!allStockConfirmed) {
+                      handleConfirmAllStock();
+                    }
+                    setClosingStep(2);
+                  }}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+                    closingStep === 2
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black ${
+                      closingStep === 2 ? 'bg-brand-500 text-white' : 'bg-slate-300 text-slate-700'
+                    }`}
+                  >
+                    2
+                  </div>
+                  <span>2. Declaración de Pagos y Cierre</span>
+                </button>
+              </div>
+
+              {/* Botón Salir */}
+              <button
+                type="button"
+                onClick={() => setShowDeclaration(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors flex items-center gap-1.5 self-start md:self-center cursor-pointer border border-slate-200"
+              >
+                <X className="w-4 h-4 text-slate-500" />
+                <span>Volver al POS / Salir</span>
+              </button>
+            </header>
+
+            {/* Contenido principal según paso */}
+            <div className="flex-1 overflow-y-auto p-4 md:p-6">
+              {closingStep === 1 ? (
+                /* PASO 1: CONTEO Y CONFIRMACIÓN DE STOCK FÍSICO */
+                <div className="space-y-4 max-w-7xl mx-auto">
+                  {/* Banner instructivo */}
+                  <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <Boxes className="w-5 h-5 text-brand-600" />
+                        Paso 1: Verificación de Stock Físico en Tienda
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1 max-w-2xl">
+                        Verifica las existencias reales en los mostradores y estantes antes de cerrar el turno de caja. Si las cantidades coinciden con el sistema, pulsa <strong>"Confirmar Todo el Stock Físico"</strong> para avanzar más rápido.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 flex items-center gap-2">
+                        <PackageCheck className="w-4 h-4 text-emerald-600" />
+                        <span>
+                          {confirmedStockCount} de {physicalProducts.length} confirmados
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleConfirmAllStock}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-200 transition-all flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Confirmar Todo el Stock Físico
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Buscador de productos */}
+                  <div className="relative">
+                    <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={stockSearch}
+                      onChange={(e) => setStockSearch(e.target.value)}
+                      placeholder="Buscar por nombre o SKU..."
+                      className="w-full pl-10 pr-10 py-2.5 rounded-2xl bg-white border border-slate-200 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-brand-400 shadow-sm"
+                    />
+                    {stockSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setStockSearch('')}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Categorías idénticas al POS */}
+                  <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                    <button
+                      type="button"
+                      onClick={() => setStockCategory('Todas')}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                        stockCategory === 'Todas'
+                          ? 'bg-slate-900 text-white shadow-md'
+                          : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                      }`}
+                    >
+                      Todas
+                    </button>
+                    {physicalCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setStockCategory(cat)}
+                        className={`px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                          stockCategory === cat
+                            ? 'bg-slate-900 text-white shadow-md'
+                            : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Cuadrícula de productos con estilo idéntico al POS */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3 pb-6">
+                    {filteredStockProducts.map((p) => {
+                      const conf = stockConfirmations[p.id] || { confirmed: false, physicalStock: p.stock };
+                      const diff = conf.physicalStock - p.stock;
+                      const isConfirmed = conf.confirmed;
+
+                      return (
+                        <div
+                          key={p.id}
+                          className={`relative bg-white rounded-2xl border p-3 flex flex-col justify-between transition-all duration-200 shadow-sm ${
+                            isConfirmed
+                              ? diff === 0
+                                ? 'border-emerald-300 ring-2 ring-emerald-200'
+                                : 'border-amber-400 ring-2 ring-amber-200'
+                              : 'border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          {/* Categoría chip */}
+                          <span
+                            className={`absolute top-2.5 right-2.5 text-[9px] font-bold px-2 py-0.5 rounded-full border ${
+                              CATEGORY_COLORS[p.category] || 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {p.category}
+                          </span>
+
+                          {/* Visual con emoji */}
+                          <div
+                            className={`w-full aspect-square rounded-xl ${
+                              p.color || 'bg-slate-50'
+                            } flex items-center justify-center mb-2.5 relative overflow-hidden mt-3`}
+                          >
+                            <span className="text-4xl">{p.emoji || '🍬'}</span>
+                            {isConfirmed && (
+                              <div className="absolute top-1.5 left-1.5 bg-white/95 backdrop-blur-xs rounded-full p-1 shadow-sm">
+                                <CheckCircle2
+                                  className={`w-3.5 h-3.5 ${diff === 0 ? 'text-emerald-600' : 'text-amber-600'}`}
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Info producto */}
+                          <div className="min-w-0 mb-3">
+                            <h4 className="text-xs font-bold text-slate-900 truncate" title={p.name}>
+                              {p.name}
+                            </h4>
+                            <p className="text-[10px] text-slate-400 mt-0.5">SKU: {p.sku || 'N/A'}</p>
+                            <div className="mt-1.5 flex items-center justify-between text-xs">
+                              <span className="text-[11px] text-slate-500">Stock Sistema:</span>
+                              <span className="font-extrabold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">
+                                {p.stock} pzs
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Conteo físico y confirmación */}
+                          <div className="space-y-2 pt-2 border-t border-slate-100">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10px] font-semibold text-slate-500">Físico:</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdatePhysicalQty(p, conf.physicalStock - 1)}
+                                  className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center cursor-pointer"
+                                >
+                                  -
+                                </button>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={conf.physicalStock}
+                                  onChange={(e) => handleUpdatePhysicalQty(p, parseInt(e.target.value) || 0)}
+                                  className="w-12 text-center text-xs font-black py-0.5 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-brand-400"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdatePhysicalQty(p, conf.physicalStock + 1)}
+                                  className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+
+                            {diff !== 0 && (
+                              <p
+                                className={`text-[10px] font-bold text-center py-0.5 rounded ${
+                                  diff > 0 ? 'bg-sky-50 text-sky-700' : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {diff > 0 ? `Sobrante: +${diff} pzs` : `Faltante: ${diff} pzs`}
+                              </p>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleStockConfirm(p)}
+                              className={`w-full py-1.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                                isConfirmed
+                                  ? diff === 0
+                                    ? 'bg-emerald-500 text-white shadow-xs'
+                                    : 'bg-amber-500 text-white shadow-xs'
+                                  : 'bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-700 border border-slate-200'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              {isConfirmed ? (diff === 0 ? 'Stock Conforme ✓' : 'Ajustado ✓') : 'Confirmar Stock'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                /* PASO 2: DECLARACIÓN DE MÉTODOS DE PAGO Y ARQUEO */
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pb-6 max-w-7xl mx-auto">
+                  {/* Columna Izquierda: Efectivo, Tarjeta, QR */}
+                  <div className="lg:col-span-7 space-y-4">
+                    {/* 1. Efectivo en cajón */}
+                    <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+                      <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                            <Banknote className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h4 className="font-bold text-sm text-slate-900">Efectivo en Cajón (Bolivianos)</h4>
+                            <p className="text-xs text-slate-400">Billetes y monedas contados físicamente</p>
+                          </div>
+                        </div>
+                        <span className="text-base font-black text-emerald-600">{formatBs(counted)}</span>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setUseManual(false)}
+                          className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            !useManual
+                              ? 'bg-slate-900 text-white shadow-sm'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          Desglose por Corte / Billete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUseManual(true)}
+                          className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            useManual
+                              ? 'bg-slate-900 text-white shadow-sm'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          Monto Total Directo
+                        </button>
+                      </div>
+
+                      {!useManual ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                          {denoms.map((d) => (
+                            <div
+                              key={d.value}
+                              className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                            >
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 w-16 text-center ${
+                                  d.kind === 'Billete' ? 'bg-emerald-100 text-emerald-700' : 'bg-sky-100 text-sky-700'
+                                }`}
+                              >
+                                {d.label}
+                              </span>
+                              <div className="flex items-center gap-1 flex-1 justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => setQty(d.value, d.quantity - 1)}
+                                  className="w-6 h-6 rounded bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 cursor-pointer"
+                                >
+                                  -
+                                </button>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={d.quantity || ''}
+                                  placeholder="0"
+                                  onChange={(e) => setQty(d.value, parseInt(e.target.value) || 0)}
+                                  className="w-12 text-center text-xs font-bold px-1 py-1 rounded bg-white border border-slate-200 outline-none focus:ring-1 focus:ring-brand-400"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setQty(d.value, d.quantity + 1)}
+                                  className="w-6 h-6 rounded bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                              <span className="text-xs font-bold text-slate-700 w-16 text-right shrink-0">
+                                {formatBs(d.value * d.quantity)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200">
+                          <Banknote className="w-5 h-5 text-slate-400" />
+                          <input
+                            type="number"
+                            value={manualCount}
+                            onChange={(e) => setManualCount(e.target.value)}
+                            placeholder="0.00"
+                            className="flex-1 bg-transparent text-lg font-bold text-slate-800 outline-none"
+                          />
+                          <span className="text-sm font-bold text-slate-500">BOB (Bs)</span>
+                        </div>
+                      )}
+
+                      <MethodDiffRow expected={expected} counted={counted} diff={difference} />
+                    </div>
+
+                    {/* 2. Tarjeta / POS */}
+                    {enabledPayments.card && (
+                      <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+                        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-10 h-10 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center">
+                              <CreditCard className="w-5 h-5" />
+                            </div>
+                            <div>
+                              <h4 className="font-bold text-sm text-slate-900">Tarjeta / POS</h4>
+                              <p className="text-xs text-slate-400">Total según cierre de lote o vouchers del POS</p>
+                            </div>
+                          </div>
+                          <span className="text-base font-black text-sky-600">{formatBs(countedCardNum)}</span>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-600 mb-1">Monto reportado en POS (Bs)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={countedCard}
+                            onChange={(e) => setCountedCard(e.target.value)}
+                            placeholder="0.00"
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 outline-none focus:ring-1 focus:ring-brand-400"
+                          />
+                        </div>
+
+                        <MethodDiffRow expected={expectedCard} counted={countedCardNum} diff={cardDifference} />
+                      </div>
+                    )}
+
+                    {/* 3. QR / Transferencia */}
+                    {enabledPayments.qr && (
+                      <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+                        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center">
+                              <QrCode className="w-5 h-5" />
+                            </div>
+                            <div>
+                              <h4 className="font-bold text-sm text-slate-900">QR / Transferencia Bancaria</h4>
+                              <p className="text-xs text-slate-400">Total según comprobantes recibidos en la app bancaria</p>
+                            </div>
+                          </div>
+                          <span className="text-base font-black text-purple-600">{formatBs(countedQrNum)}</span>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-600 mb-1">Monto verificado en banco (Bs)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={countedQr}
+                            onChange={(e) => setCountedQr(e.target.value)}
+                            placeholder="0.00"
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 outline-none focus:ring-1 focus:ring-brand-400"
+                          />
+                        </div>
+
+                        <MethodDiffRow expected={expectedQr} counted={countedQrNum} diff={qrDifference} />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Columna Derecha: Resumen Consolidado y Cierre */}
+                  <div className="lg:col-span-5 space-y-4">
+                    <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3.5">
+                      <h4 className="font-bold text-sm text-slate-900 pb-2 border-b border-slate-100 flex items-center justify-between">
+                        <span>Resumen Consolidado de la Caja</span>
+                        <span className="text-xs font-semibold text-slate-500">{shift.cashRegister}</span>
+                      </h4>
+
+                      <div className="space-y-2 text-xs">
+                        <div className="flex justify-between text-slate-600">
+                          <span>Fondo Inicial de Apertura:</span>
+                          <span className="font-bold text-slate-800">{formatBs(shift.openingAmount)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Ventas en Efectivo:</span>
+                          <span className="font-bold text-slate-800">{formatBs(totals.cashSales)}</span>
+                        </div>
+                        {enabledPayments.card && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>Ventas con Tarjeta:</span>
+                            <span className="font-bold text-slate-800">{formatBs(totals.card)}</span>
+                          </div>
+                        )}
+                        {enabledPayments.qr && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>Ventas con QR / Transferencia:</span>
+                            <span className="font-bold text-slate-800">{formatBs(totals.qr)}</span>
+                          </div>
+                        )}
+
+                        <div className="border-t border-dashed border-slate-200 pt-2 flex justify-between text-slate-700">
+                          <span className="font-semibold flex items-center gap-1">
+                            <Coins className="w-3.5 h-3.5 text-slate-400" /> Total Esperado por Sistema:
+                          </span>
+                          <span className="font-black text-slate-900">{formatBs(totalExpected)}</span>
+                        </div>
+
+                        <div className="flex justify-between text-slate-700">
+                          <span className="font-semibold flex items-center gap-1">
+                            <Banknote className="w-3.5 h-3.5 text-slate-400" /> Total Físico Declarado:
+                          </span>
+                          <span className="font-black text-slate-900">{formatBs(totalCounted)}</span>
+                        </div>
+
+                        {/* Caja Cuadrada / Faltante / Sobrante */}
+                        <div
+                          className={`p-3 rounded-2xl border font-bold flex items-center justify-between ${
+                            totalDifference === 0
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : totalDifference > 0
+                              ? 'bg-sky-50 border-sky-200 text-sky-800'
+                              : 'bg-rose-50 border-rose-200 text-rose-800'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            {totalDifference === 0 ? (
+                              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                            ) : (
+                              <AlertTriangle className="w-5 h-5 text-rose-600" />
+                            )}
+                            <div>
+                              <p className="text-xs uppercase tracking-wider">
+                                {totalDifference === 0
+                                  ? 'Arqueo Cuadrado'
+                                  : totalDifference > 0
+                                  ? 'Sobrante en Caja'
+                                  : 'Faltante en Caja'}
+                              </p>
+                              <p className="text-[10px] font-normal opacity-80">
+                                {totalDifference === 0
+                                  ? 'Los montos coinciden exactamente'
+                                  : 'Existe descuadre respecto al sistema'}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-base font-black">
+                            {totalDifference > 0 ? '+' : ''}
+                            {formatBs(totalDifference)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Stock verificado chip */}
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                        <div className="flex items-center justify-between font-bold text-slate-800">
+                          <span className="flex items-center gap-1.5">
+                            <PackageCheck className="w-4 h-4 text-brand-600" />
+                            Inventario Físico (Paso 1):
+                          </span>
+                          <span className="text-brand-600">
+                            {confirmedStockCount}/{physicalProducts.length} productos
+                          </span>
+                        </div>
+                        {stockDiscrepancies.length > 0 ? (
+                          <div className="pt-1">
+                            <p className="text-[11px] font-semibold text-amber-700">
+                              ⚠️ {stockDiscrepancies.length} producto(s) con diferencia física:
+                            </p>
+                            <ul className="text-[10px] text-slate-600 list-disc list-inside mt-0.5 space-y-0.5">
+                              {stockDiscrepancies.map((p) => (
+                                <li key={p.id}>
+                                  {p.name}: Sistema {p.stock} vs Físico {stockConfirmations[p.id].physicalStock} pzs
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-emerald-700 font-semibold">
+                            ✓ Todo el stock físico verificado coincide con el sistema.
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Observaciones obligatorias si descuadrado */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            className={`block text-xs font-bold ${
+                              isUnbalanced ? 'text-rose-700' : 'text-slate-700'
+                            }`}
+                          >
+                            Observaciones del Arqueo {isUnbalanced ? '* (Obligatorio por descuadre)' : '(Opcional)'}
+                          </label>
+                        </div>
+                        <textarea
+                          value={notes}
+                          onChange={(e) => {
+                            setNotes(e.target.value);
+                            if (e.target.value.trim()) setNotesError(false);
+                          }}
+                          placeholder={
+                            isUnbalanced
+                              ? '⚠️ Explica obligatoriamente el motivo del faltante o sobrante de dinero...'
+                              : 'Ej: Arqueo conforme, sin observaciones...'
+                          }
+                          rows={3}
+                          className={`w-full px-3 py-2 rounded-2xl bg-slate-50 border text-xs text-slate-700 outline-none resize-none transition-all ${
+                            notesError && isUnbalanced
+                              ? 'border-rose-400 ring-2 ring-rose-200 bg-rose-50/20'
+                              : 'border-slate-200 focus:ring-1 focus:ring-brand-400'
+                          }`}
+                        />
+                        {notesError && isUnbalanced && (
+                          <p className="text-[11px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            La caja no cuadra. Ingresa una justificación para poder cerrarla.
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Botón de Cierre */}
+                      <button
+                        type="button"
+                        onClick={handleTryCloseShift}
+                        className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 via-emerald-700 to-teal-800 hover:from-emerald-700 hover:to-teal-900 text-white font-black text-sm shadow-lg shadow-emerald-700/30 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Lock className="w-4 h-4" />
+                        Finalizar Turno · Declara {formatBs(totalCounted)}
+                      </button>
+                      <p className="text-[10px] text-slate-400 text-center">
+                        El cierre archivará este arqueo con registro de fecha, usuario y auditoría inmutable.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Footer de Navegación Edge-to-Edge */}
+            <footer className="bg-white border-t border-slate-200 px-6 py-3.5 flex items-center justify-between gap-4 shrink-0 shadow-sm">
+              {closingStep === 1 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowDeclaration(false)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer"
+                  >
+                    Cancelar Cierre
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs text-slate-500 font-medium hidden sm:inline">
+                      {allStockConfirmed
+                        ? '✓ Todos los productos han sido verificados'
+                        : `${confirmedStockCount} de ${physicalProducts.length} productos verificados`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!allStockConfirmed) {
+                          handleConfirmAllStock();
+                        }
+                        setClosingStep(2);
+                      }}
+                      className="px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      <span>Continuar a Declaración de Pagos</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setClosingStep(1)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors flex items-center gap-2 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Volver a Revisar Stock (Paso 1)</span>
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleTryCloseShift}
+                      className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-200 transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>Confirmar y Cerrar Caja Definitivamente</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </footer>
+        </div>
+      )}
       {showMovementModal && (
         <MovementModal
           type={showMovementModal}
@@ -1334,6 +1858,18 @@ export function CashRegister({
               </p>
             </div>
 
+            {isShiftOpen && (
+              <div className="bg-rose-50 rounded-2xl p-3.5 border border-rose-200 mb-4 text-xs text-rose-800 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Existe una caja abierta actualmente ({shift?.cashRegister})</p>
+                  <p className="text-[11px] mt-0.5">
+                    No puedes reabrir esta caja anterior hasta que el turno activo actual sea cerrado.
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="mb-5">
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 Motivo de la reapertura (Obligatorio) *
@@ -1343,7 +1879,8 @@ export function CashRegister({
                 onChange={(e) => setReopenReason(e.target.value)}
                 placeholder="Ej: Corregir venta duplicada de gomitas por error de cobro..."
                 rows={3}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 outline-none focus:ring-2 focus:ring-brand-200 resize-none"
+                disabled={isShiftOpen}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 outline-none focus:ring-2 focus:ring-brand-200 resize-none disabled:opacity-50"
               />
             </div>
 
@@ -1362,7 +1899,7 @@ export function CashRegister({
               <button
                 type="button"
                 onClick={handleConfirmReopen}
-                disabled={!reopenReason.trim() || isReopening}
+                disabled={!reopenReason.trim() || isReopening || isShiftOpen}
                 className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 text-white font-bold text-xs shadow-md disabled:opacity-50 cursor-pointer"
               >
                 {isReopening ? 'Reabriendo...' : 'Confirmar Reapertura'}
@@ -1926,15 +2463,6 @@ function ShiftSalesTable({
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => onPrintClick(t)}
-                            title="Reimprimir Ticket"
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
-
                           {!isCancelled && isShiftOpen && (
                             <>
                               <button

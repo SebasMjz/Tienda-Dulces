@@ -13,17 +13,18 @@ import {
   RotateCcw,
   CheckCircle2,
   Receipt,
-  Printer,
   AlertTriangle,
   Coins,
+  Printer,
+  Bell,
+  Ban,
+  Edit3,
 } from 'lucide-react';
-import type { Product, CartItem, PaymentMethod, Transaction, EnabledPayments, CashShift, User } from '@/types';
+import type { Product, CartItem, PaymentMethod, Transaction, EnabledPayments, CashShift, User, PendingPrintJob } from '@/types';
 import { CATEGORIES, CATEGORY_COLORS } from '@/constants';
 import { formatBs } from '@/utils/currency';
-import { printService } from '@/services/printService';
-import { printInterceptorService } from '@/services/printInterceptorService';
 import { playSuccessSound } from '@/utils/sound';
-import { PendingPrintsModal } from './PendingPrintsModal';
+import { printInterceptorService } from '@/services/printInterceptorService';
 
 interface POSTerminalProps {
   products: Product[];
@@ -61,7 +62,8 @@ export function POSTerminal({
   categories,
 }: POSTerminalProps) {
   const isShiftOpen = shift?.status === 'Abierta';
-  const categoryList = categories && categories.length > 0 ? categories : CATEGORIES;
+  const baseCategories = categories && categories.length > 0 ? categories : CATEGORIES;
+  const categoryList = baseCategories.includes('Servicios') ? baseCategories : [...baseCategories, 'Servicios'];
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('Todas');
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -75,8 +77,128 @@ export function POSTerminal({
     total: number;
     paymentMethod: string;
   } | null>(null);
-  const [pendingPrintsCount, setPendingPrintsCount] = useState(0);
-  const [pendingPrintsOpen, setPendingPrintsOpen] = useState(false);
+
+  // Estados para cola de cobro de impresiones en espera en el POS
+  const [pendingPrintJobs, setPendingPrintJobs] = useState<PendingPrintJob[]>([]);
+  const [currentPendingIndex, setCurrentPendingIndex] = useState(0);
+  const [selectedJobPayment, setSelectedJobPayment] = useState<PaymentMethod>('Efectivo');
+  const [customJobPrice, setCustomJobPrice] = useState<Record<string, number>>({});
+  const [customJobNote, setCustomJobNote] = useState<Record<string, string>>({});
+
+  const refreshPendingPrints = async () => {
+    try {
+      const jobs = await printInterceptorService.getPendingJobs();
+      setPendingPrintJobs(jobs);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    refreshPendingPrints();
+    const unsubscribe = printInterceptorService.subscribe((res) => {
+      if (res.mode === 'pending') {
+        refreshPendingPrints();
+        playSuccessSound();
+      }
+    });
+    const interval = setInterval(refreshPendingPrints, 3000);
+    return () => {
+      unsubscribe();
+      clearInterval(interval);
+    };
+  }, []);
+
+  const handleQuickBillJob = async (job: PendingPrintJob, method: PaymentMethod) => {
+    if (!isShiftOpen) {
+      alert('La caja está cerrada. Debes abrir un turno para declarar y cobrar impresiones.');
+      return;
+    }
+
+    const finalPrice =
+      customJobPrice[job.id] !== undefined ? customJobPrice[job.id] : job.totalPrice;
+    const finalNote = customJobNote[job.id]?.trim() || '';
+
+    const productInfo = printInterceptorService.resolveProductForJob(job.isColor, job.paperSize);
+    const unitPrice =
+      job.pages > 0 ? Math.round((finalPrice / job.pages) * 100) / 100 : finalPrice;
+
+    const existingProduct = products.find((p) => p.id === productInfo.id) || {
+      id: productInfo.id,
+      name: productInfo.name,
+      sku: productInfo.id,
+      barcode: productInfo.id,
+      category: 'Servicios',
+      cost: 0.1,
+      price: unitPrice,
+      stock: 999999,
+      minStock: 0,
+      emoji: job.isColor ? '🎨' : '📄',
+      color: '#64748b',
+      isService: true,
+    };
+
+    const now = new Date();
+    const ticketNumber = `IMP-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+    const txId = `tx_${Date.now()}`;
+    const cartItem: CartItem = {
+      product: existingProduct,
+      quantity: job.pages,
+    };
+
+    const docDescription = finalNote
+      ? `${productInfo.name} (${job.pages} pág${job.pages > 1 ? 's' : ''}) - ${job.documentName.slice(0, 25)} [${finalNote}]`
+      : `${productInfo.name} (${job.pages} pág${job.pages > 1 ? 's' : ''}) - ${job.documentName.slice(0, 30)}`;
+
+    const transaction: Transaction = {
+      id: txId,
+      ticketNumber,
+      date: now.toISOString().split('T')[0],
+      time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      cashier: cashierName,
+      items: [
+        {
+          name: docDescription,
+          quantity: job.pages,
+          price: unitPrice,
+        },
+      ],
+      subtotal: finalPrice,
+      discount: 0,
+      total: finalPrice,
+      paymentMethod: method,
+      cashReceived: finalPrice,
+      change: 0,
+      paymentReference: finalNote
+        ? `Job #${job.jobId} · ${job.printerName} · ${finalNote}`
+        : `Job #${job.jobId} · ${job.printerName}`,
+      status: 'Completado',
+      shiftId: shift?.id,
+      saleType: 'print_auto',
+      externalJobRef: `Job #${job.jobId} · ${job.documentName}`,
+    };
+
+    onCheckout(transaction, [cartItem]);
+    await printInterceptorService.markJobBilled(job.id, txId);
+    playSuccessSound();
+    setSaleSuccessNotification({
+      ticketNumber: transaction.ticketNumber,
+      total: transaction.total,
+      paymentMethod: transaction.paymentMethod,
+    });
+    setPendingPrintJobs((prev) => prev.filter((j) => j.id !== job.id));
+    setCurrentPendingIndex(0);
+  };
+
+  const handleVoidJob = async (jobId: string) => {
+    const confirmVoid = window.confirm(
+      '¿Estás seguro de anular esta impresión? Quedará registrada como ANULADA en el sistema.'
+    );
+    if (!confirmVoid) return;
+    await printInterceptorService.voidJob(jobId, 'Anulada manualmente en Terminal POS', cashierName);
+    setPendingPrintJobs((prev) => prev.filter((j) => j.id !== jobId));
+    setCurrentPendingIndex(0);
+  };
 
   // Auto-cierre de la animación de confirmación sin bloquear la pantalla
   useEffect(() => {
@@ -87,21 +209,6 @@ export function POSTerminal({
     return () => clearTimeout(timer);
   }, [saleSuccessNotification]);
 
-  const refreshPendingCount = async () => {
-    try {
-      const count = await printInterceptorService.getPendingCount();
-      setPendingPrintsCount(count);
-    } catch {
-      // ignore
-    }
-  };
-
-  useEffect(() => {
-    refreshPendingCount();
-    const interval = setInterval(refreshPendingCount, 3000);
-    return () => clearInterval(interval);
-  }, []);
-
   const availableMethods = ALL_METHODS.filter((m) => isMethodEnabled(m.id, enabledPayments));
 
   // Si desde Configuración se desactiva el método elegido, volver al primero habilitado
@@ -110,6 +217,13 @@ export function POSTerminal({
       setPaymentMethod(availableMethods[0].id);
     }
   }, [enabledPayments, paymentMethod, availableMethods]);
+
+  // Sincronizar método de cobro de impresiones con los métodos habilitados
+  useEffect(() => {
+    if (availableMethods.length > 0 && !availableMethods.some((m) => m.id === selectedJobPayment)) {
+      setSelectedJobPayment(availableMethods[0].id);
+    }
+  }, [availableMethods, selectedJobPayment]);
 
   // Atajos de teclado nativos para POS: F2 para cobrar, Escape para cerrar
   useEffect(() => {
@@ -135,12 +249,28 @@ export function POSTerminal({
 
   const filtered = useMemo(() => {
     return products.filter((p) => {
+      const isServ = p.isService || p.id.startsWith('SERV-IMP-') || p.category === 'Servicios';
+
+      // En "Todas": no mostrar servicios
+      if (activeCategory === 'Todas' && isServ) {
+        return false;
+      }
+
+      // En "Servicios": mostrar exclusivamente servicios
+      if (activeCategory === 'Servicios' && !isServ) {
+        return false;
+      }
+
+      // En otras categorías específicas: filtrar por la categoría exacta
+      if (activeCategory !== 'Todas' && activeCategory !== 'Servicios' && p.category !== activeCategory) {
+        return false;
+      }
+
       const matchesSearch =
         p.name.toLowerCase().includes(search.toLowerCase()) ||
-        p.sku.toLowerCase().includes(search.toLowerCase()) ||
-        p.barcode.includes(search);
-      const matchesCat = activeCategory === 'Todas' || p.category === activeCategory;
-      return matchesSearch && matchesCat;
+        p.sku.toLowerCase().includes(search.toLowerCase());
+
+      return matchesSearch;
     });
   }, [products, search, activeCategory]);
 
@@ -238,35 +368,18 @@ export function POSTerminal({
     <div className="flex h-full overflow-hidden">
       {/* Product browser */}
       <div className="flex-1 flex flex-col overflow-hidden p-5 gap-4">
-        {/* Search bar & Pending Prints Button */}
+        {/* Search bar */}
         <div className="flex gap-3">
           <div className="flex-1 flex items-center gap-3 px-4 py-3 rounded-xl bg-white border border-slate-200 focus-within:ring-2 focus-within:ring-brand-200 transition-all">
             <Search className="w-5 h-5 text-slate-400" />
             <input
               type="text"
-              placeholder="Buscar por nombre, SKU o código de barras..."
+              placeholder="Buscar por nombre o SKU..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="flex-1 bg-transparent text-sm text-slate-700 placeholder:text-slate-400 outline-none"
             />
           </div>
-
-          <button
-            type="button"
-            onClick={() => setPendingPrintsOpen(true)}
-            className={`px-4 py-3 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer shadow-sm ${pendingPrintsCount > 0
-                ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-md shadow-indigo-600/30 animate-pulse'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            title="Cola de impresiones capturadas"
-          >
-            <Printer className={`w-4 h-4 ${pendingPrintsCount > 0 ? 'text-white' : 'text-slate-400'}`} />
-            <span>
-              {pendingPrintsCount > 0
-                ? `${pendingPrintsCount} Impresión${pendingPrintsCount > 1 ? 'es' : ''} pendiente${pendingPrintsCount > 1 ? 's' : ''}`
-                : 'Impresiones'}
-            </span>
-          </button>
         </div>
 
         {/* Banner de alerta si la caja está cerrada */}
@@ -292,6 +405,165 @@ export function POSTerminal({
             )}
           </div>
         )}
+
+        {/* Notificación en espera de cobro de impresiones */}
+        {pendingPrintJobs.length > 0 && (() => {
+          const safeIndex = Math.min(currentPendingIndex, pendingPrintJobs.length - 1);
+          const activeJob = pendingPrintJobs[safeIndex];
+          if (!activeJob) return null;
+
+          const currentPrice =
+            customJobPrice[activeJob.id] !== undefined
+              ? customJobPrice[activeJob.id]
+              : activeJob.totalPrice;
+          const currentNote = customJobNote[activeJob.id] ?? '';
+
+          return (
+            <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-2xl p-4 shadow-xl border border-indigo-500/40 animate-scale-in space-y-3">
+              {/* Fila superior: Documento e Importe Editable */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-500/30 border border-indigo-400/40 flex items-center justify-center text-indigo-300 shrink-0">
+                    <Printer className="w-5 h-5 animate-pulse" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1">
+                        <Bell className="w-3.5 h-3.5 text-amber-400" />
+                        Impresión en espera de cobro
+                      </span>
+                      {pendingPrintJobs.length > 1 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                          {safeIndex + 1} de {pendingPrintJobs.length} en cola
+                        </span>
+                      )}
+                    </div>
+                    <h4 className="font-bold text-sm text-white mt-0.5 truncate max-w-md">
+                      {activeJob.documentName}
+                    </h4>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="text-right">
+                    <label className="text-[10px] text-slate-300 uppercase tracking-wider block font-bold">
+                      Precio a cobrar (Bs)
+                    </label>
+                    <div className="flex items-center gap-1 justify-end mt-0.5">
+                      <span className="text-xs font-bold text-slate-400">Bs</span>
+                      <input
+                        type="number"
+                        step="0.10"
+                        min="0"
+                        value={currentPrice === 0 ? '' : currentPrice}
+                        placeholder="0.00"
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value);
+                          setCustomJobPrice((prev) => ({
+                            ...prev,
+                            [activeJob.id]: isNaN(val) ? 0 : Math.max(0, val),
+                          }));
+                        }}
+                        className="w-24 px-2 py-1 text-right text-base font-black text-emerald-300 bg-white/10 border border-white/20 rounded-xl focus:bg-white/20 focus:ring-2 focus:ring-emerald-400 outline-none transition-all"
+                      />
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-300 bg-white/10 px-2.5 py-1.5 rounded-lg border border-white/10 shrink-0">
+                    {activeJob.pages} pág(s) · {activeJob.isColor ? '🎨 Color' : '📄 B/N'} · {activeJob.paperSize}
+                  </div>
+                </div>
+              </div>
+
+              {/* Fila intermedia: Comentario / Glosa opcional */}
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  placeholder="Comentario / Glosa opcional (ej: Papel fotográfico, descuento acordado)..."
+                  value={currentNote}
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    setCustomJobNote((prev) => ({
+                      ...prev,
+                      [activeJob.id]: text,
+                    }));
+                  }}
+                  className="w-full px-3 py-1.5 text-xs text-white placeholder-slate-400 bg-white/5 border border-white/10 rounded-xl focus:bg-white/10 focus:ring-1 focus:ring-indigo-400 outline-none transition-all"
+                />
+              </div>
+
+              {/* Declaración de método de pago y acciones */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-300">Declarar método de pago:</span>
+                  <div className="flex items-center gap-1.5 p-1 bg-white/10 rounded-xl border border-white/10">
+                    {availableMethods.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setSelectedJobPayment(m.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                          selectedJobPayment === m.id
+                            ? m.id === 'Efectivo'
+                              ? 'bg-emerald-500 text-white shadow-sm'
+                              : m.id === 'Tarjeta'
+                              ? 'bg-blue-500 text-white shadow-sm'
+                              : 'bg-purple-500 text-white shadow-sm'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <m.icon className="w-3.5 h-3.5" />
+                        {m.id === 'QR/Transferencia' ? 'QR' : m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {pendingPrintJobs.length > 1 && (
+                    <div className="flex items-center gap-1 mr-2">
+                      <button
+                        type="button"
+                        onClick={() => setCurrentPendingIndex((prev) => (prev > 0 ? prev - 1 : pendingPrintJobs.length - 1))}
+                        className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"
+                        title="Anterior trabajo"
+                      >
+                        ←
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCurrentPendingIndex((prev) => (prev < pendingPrintJobs.length - 1 ? prev + 1 : 0))}
+                        className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"
+                        title="Siguiente trabajo"
+                      >
+                        →
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleQuickBillJob(activeJob, selectedJobPayment)}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-600/30 transition-all flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Declarar y Cobrar (Bs {currentPrice.toFixed(2)})
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleVoidJob(activeJob.id)}
+                    className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-300 hover:text-white text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
+                    title="Anular impresión (Quedará registrada como ANULADA)"
+                  >
+                    <Ban className="w-3.5 h-3.5 text-rose-400" />
+                    Anular
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Category filter */}
         <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
@@ -571,41 +843,6 @@ export function POSTerminal({
           </button>
         </div>
       )}
-
-      {/* Pending Prints Modal */}
-      <PendingPrintsModal
-        isOpen={pendingPrintsOpen}
-        onClose={() => {
-          setPendingPrintsOpen(false);
-          refreshPendingCount();
-        }}
-        shift={shift}
-        cashierName={cashierName}
-        isAdmin={currentUser?.role === 'Administrador'}
-        enabledPayments={enabledPayments}
-        onAddToCart={(product, quantity) => {
-          setCart((prev) => {
-            const existing = prev.find((item) => item.product.id === product.id);
-            if (existing) {
-              return prev.map((item) =>
-                item.product.id === product.id ? { ...item, quantity: item.quantity + quantity } : item
-              );
-            }
-            return [...prev, { product, quantity }];
-          });
-          refreshPendingCount();
-        }}
-        onSaleCompleted={(tx) => {
-          onCheckout(tx, []);
-          playSuccessSound();
-          setSaleSuccessNotification({
-            ticketNumber: tx.ticketNumber,
-            total: tx.total,
-            paymentMethod: tx.paymentMethod,
-          });
-          refreshPendingCount();
-        }}
-      />
     </div>
   );
 }

@@ -245,17 +245,6 @@ export function SalesHistory({ transactions, onCancelSale, currentUser, shift }:
                     </td>
                     <td className="px-5 py-3.5 text-center">
                       <div className="flex items-center justify-center gap-1.5">
-                        {t.status === 'Completado' && (
-                          <button
-                            onClick={() => printService.printReceipt(t)}
-                            className="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold flex items-center gap-1 transition-all shadow-sm cursor-pointer"
-                            title="Imprimir ticket térmico"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            Imprimir
-                          </button>
-                        )}
-
                         <button
                           onClick={() => setSelected(t)}
                           className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-brand-600 text-slate-600 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
@@ -434,17 +423,10 @@ export function SalesHistory({ transactions, onCancelSale, currentUser, shift }:
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-rose-100 flex gap-2">
-              <button
-                onClick={() => printService.printReceipt(selected)}
-                className="flex-1 py-2.5 rounded-2xl bg-slate-800 text-white font-bold text-xs hover:bg-slate-900 transition-colors flex items-center justify-center gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Imprimir ticket
-              </button>
+            <div className="px-6 py-4 border-t border-rose-100 flex justify-end">
               <button
                 onClick={() => setSelected(null)}
-                className="py-2.5 px-4 rounded-2xl bg-slate-100 text-slate-600 font-semibold text-xs hover:bg-slate-200"
+                className="w-full py-2.5 px-4 rounded-2xl bg-slate-800 text-white font-bold text-xs hover:bg-slate-900 transition-colors cursor-pointer"
               >
                 Cerrar
               </button>

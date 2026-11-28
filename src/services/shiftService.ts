@@ -275,6 +275,13 @@ export const shiftService = {
   },
 
   async reopenShift(shiftId: string, reason: string, user: string): Promise<CashShift | null> {
+    // Validación: No permitir reabrir una caja anterior si ya hay una caja abierta
+    const currentActive = await this.getCurrentShift();
+    if (currentActive && currentActive.status === 'Abierta' && currentActive.id !== shiftId) {
+      throw new Error(
+        `No es posible reabrir la caja: Actualmente ya existe una caja abierta (${currentActive.cashRegister} - ${currentActive.cashier}). Debe cerrarse el turno activo antes de reabrir uno anterior.`
+      );
+    }
     if (!isTauri()) {
       const idx = memoryClosedShifts.findIndex((s) => s.id === shiftId);
       if (idx >= 0) {

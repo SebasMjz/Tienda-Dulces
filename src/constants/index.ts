@@ -7,6 +7,7 @@ export const CATEGORIES: Category[] = [
   'Paletas',
   'Bebidas',
   'A granel',
+  'Servicios',
 ];
 
 export const CATEGORY_COLORS: Record<Category, string> = {
@@ -16,6 +17,7 @@ export const CATEGORY_COLORS: Record<Category, string> = {
   Paletas: 'bg-rose-100 text-rose-700 border-rose-200',
   Bebidas: 'bg-sky-100 text-sky-700 border-sky-200',
   'A granel': 'bg-emerald-100 text-emerald-700 border-emerald-200',
+  Servicios: 'bg-indigo-100 text-indigo-700 border-indigo-200',
 };
 
 export const CATEGORY_PILL_BG: Record<Category, string> = {
@@ -25,6 +27,7 @@ export const CATEGORY_PILL_BG: Record<Category, string> = {
   Paletas: 'bg-rose-500',
   Bebidas: 'bg-sky-500',
   'A granel': 'bg-emerald-500',
+  Servicios: 'bg-indigo-500',
 };
 
 // Denominaciones oficiales del boliviano (BOB) para el arqueo de caja

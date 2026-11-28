@@ -116,7 +116,7 @@ export function Inventory({
           <Search className="w-5 h-5 text-slate-400" />
           <input
             type="text"
-            placeholder="Buscar por nombre, SKU o código de barras..."
+            placeholder="Buscar por nombre o SKU..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="flex-1 bg-transparent text-sm text-slate-700 placeholder:text-slate-400 outline-none"
@@ -206,7 +206,6 @@ export function Inventory({
                         </div>
                         <div>
                           <p className="font-semibold text-slate-800">{p.name}</p>
-                          <p className="text-xs text-slate-400 font-mono">{p.barcode}</p>
                         </div>
                       </div>
                     </td>
@@ -794,7 +793,6 @@ interface AddProductModalProps {
 
 function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddProductModalProps) {
   const [name, setName] = useState('');
-  const [barcode, setBarcode] = useState('');
   const [category, setCategory] = useState<Category>(categories[0] || 'Chocolates');
   const [cost, setCost] = useState('');
   const [price, setPrice] = useState('');
@@ -802,7 +800,18 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
   const [minStock, setMinStock] = useState('5');
   const [emoji, setEmoji] = useState('🍬');
 
-  const EMOJI_OPTIONS = ['🍫', '🐻', '🍬', '🧊', '🥤', '💧', '🍋', '🥜', '🌰', '🥥', '🍭', '🍩', '🍪', '🧇', '🍰'];
+  const EMOJI_OPTIONS = [
+    // Golosinas, chocolates y repostería
+    '🍫', '🍬', '🍭', '🐻', '🍩', '🍪', '🧇', '🍰', '🧁', '🍦', '🍧', '🍨', '🎂', '🥧', '🍮', '🍿',
+    // Bebidas frías y calientes
+    '🥤', '🧃', '🧋', '☕', '🍵', '🥛', '🍼', '💧', '🧊',
+    // Frutas y frutos secos
+    '🍓', '🍒', '🍎', '🍇', '🍉', '🍌', '🍍', '🥭', '🍑', '🍋', '🍊', '🍏', '🥜', '🌰', '🥥', '🍯',
+    // Panadería y snacks salados
+    '🥨', '🥐', '🥯', '🥞', '🍞',
+    // Servicios, impresiones y papelería
+    '📄', '📃', '📑', '🖨️', '📋', '📁', '📂', '📦', '🎁', '🛍️', '🎨', '✏️', '🖊️', '🖋️', '📎', '✂️', '🏷️', '🔖', '⭐', '✨', '🎉'
+  ];
 
   const handleSubmit = () => {
     const id = `p${Date.now()}`;
@@ -811,7 +820,7 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
       id,
       name,
       sku,
-      barcode: barcode || String(Date.now()).slice(-8),
+      barcode: String(Date.now()).slice(-8),
       category,
       cost: parseFloat(cost) || 0,
       price: parseFloat(price) || 0,
@@ -848,16 +857,6 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
             />
           </FormField>
 
-          <FormField label="Código de barras">
-            <input
-              type="text"
-              value={barcode}
-              onChange={(e) => setBarcode(e.target.value)}
-              placeholder="Escanear o tipear código..."
-              className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200 font-mono"
-            />
-          </FormField>
-
           <div className="grid grid-cols-2 gap-4">
             <FormField label="Categoría">
               <div className="flex gap-1.5">
@@ -882,14 +881,14 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
             </FormField>
 
             <FormField label="Icono">
-              <div className="flex gap-1 flex-wrap max-h-24 overflow-y-auto">
+              <div className="flex gap-1.5 flex-wrap max-h-36 overflow-y-auto p-1.5 bg-slate-50 rounded-xl border border-slate-200">
                 {EMOJI_OPTIONS.map((e) => (
                   <button
                     key={e}
                     type="button"
                     onClick={() => setEmoji(e)}
                     className={`w-8 h-8 rounded-lg text-base flex items-center justify-center transition-all ${
-                      emoji === e ? 'bg-brand-100 ring-2 ring-brand-400' : 'bg-slate-50 hover:bg-slate-100'
+                      emoji === e ? 'bg-brand-100 ring-2 ring-brand-400 shadow-sm' : 'bg-white hover:bg-slate-100'
                     }`}
                   >
                     {e}

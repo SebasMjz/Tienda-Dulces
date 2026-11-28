@@ -249,55 +249,6 @@ export function Settings({ qrImage, onQrChange, enabledPayments, onTogglePayment
 
       {activeTab === 'hardware' && (
         <div className="space-y-6 animate-fade-in">
-          {/* Printer */}
-          <SettingsSection icon={Printer} title="Impresora de tickets térmicos" subtitle="Conexión con impresoras físicas para emisión de tickets POS">
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-bold text-slate-800">Impresora del Sistema / Windows</p>
-                  <p className="text-xs text-slate-500">
-                    Dulzzi se conecta al spooler nativo de Windows para emitir los tickets de venta.
-                  </p>
-                </div>
-                <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200">
-                  Lista para imprimir
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                <Field label="Ancho de papel térmico">
-                  <select
-                    value={paperWidth}
-                    onChange={(e) => setPaperWidth(e.target.value as '80mm' | '58mm')}
-                    className={`${inputClass} cursor-pointer`}
-                  >
-                    <option value="80mm">80 mm (Estándar POS / Epson / Star / Xprinter)</option>
-                    <option value="58mm">58 mm (Compacta POS / Mini USB)</option>
-                  </select>
-                </Field>
-
-                <div className="flex flex-col justify-end">
-                  <button
-                    type="button"
-                    onClick={() => printService.printTestTicket(paperWidth)}
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-800 text-white font-semibold text-sm hover:bg-slate-900 transition-all shadow flex items-center justify-center gap-2"
-                  >
-                    <Printer className="w-4 h-4" />
-                    Imprimir ticket de prueba
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <ToggleRow
-              icon={Printer}
-              label="Impresión automática de tickets"
-              description="Lanzar diálogo de impresión automáticamente al confirmar una venta en el POS"
-              enabled={autoPrint}
-              onToggle={() => setAutoPrint(!autoPrint)}
-            />
-          </SettingsSection>
-
           {/* Database Diagnostic for Administrators */}
           <SettingsSection icon={Database} title="Diagnóstico de Base de Datos" subtitle="Prueba de conexión local SQLite (solo administradores)">
             <div className="p-4 rounded-2xl bg-rose-50/20 border border-rose-100 space-y-3">

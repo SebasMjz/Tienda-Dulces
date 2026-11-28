@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Vault,
   Users,
+  ArrowLeftRight,
 } from 'lucide-react';
 import donaImg from '../imgs/Dona.png';
 import type { View, Role } from '@/types';
@@ -25,6 +26,7 @@ const NAV_ITEMS: { id: View; label: string; icon: typeof ShoppingCart; roles: Ro
   { id: 'inventory', label: 'Inventario', icon: Package, roles: ['Administrador'] },
   { id: 'sales', label: 'Ventas', icon: Receipt, roles: ['Administrador', 'Vendedor', 'Cajero'] },
   { id: 'cash', label: 'Arqueo de caja', icon: Vault, roles: ['Administrador', 'Vendedor', 'Cajero'] },
+  { id: 'movements', label: 'Movimientos', icon: ArrowLeftRight, roles: ['Administrador', 'Vendedor', 'Cajero'] },
   { id: 'reports', label: 'Reportes', icon: BarChart3, roles: ['Administrador'] },
   { id: 'users', label: 'Usuarios', icon: Users, roles: ['Administrador'] },
   { id: 'settings', label: 'Configuración', icon: Settings, roles: ['Administrador'] },

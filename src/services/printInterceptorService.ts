@@ -5,9 +5,16 @@ import type { PrinterConfig, PendingPrintJob, PrintJobPaperSize, Product, Transa
 import { productService } from './productService';
 import { salesService } from './salesService';
 import { shiftService } from './shiftService';
+import { auditService } from './auditService';
 
 let memoryConfigs: PrinterConfig[] = [];
 let memoryPendingJobs: PendingPrintJob[] = [];
+let jobListeners: ((result: {
+  handled: boolean;
+  mode?: 'direct' | 'pending';
+  job?: PendingPrintJob;
+  transaction?: Transaction;
+}) => void)[] = [];
 
 export interface CapturedJobPayload {
   jobId: number;
@@ -319,27 +326,107 @@ export const printInterceptorService = {
     );
   },
 
-  async discardJob(id: string): Promise<void> {
+  async voidJob(id: string, reason?: string, user?: string): Promise<void> {
     if (!isTauri()) {
       const idx = memoryPendingJobs.findIndex((j) => j.id === id);
       if (idx >= 0) {
-        memoryPendingJobs[idx].status = 'discarded';
+        memoryPendingJobs[idx].status = 'anulada';
+        memoryPendingJobs[idx].voidReason = reason;
+        memoryPendingJobs[idx].voidedAt = new Date().toISOString();
+        memoryPendingJobs[idx].voidedBy = user;
       }
+    } else {
+      const db = await getDb();
+      await db.execute("UPDATE pending_print_jobs SET status = 'anulada' WHERE id = $1", [id]);
+    }
+
+    try {
+      await auditService.log(
+        'IMPRESION_ANULADA',
+        `Impresión #${id} anulada por ${user || 'Cajero/Vendedor'}. Motivo: ${reason || 'Anulación por parte del vendedor'}`,
+        user || 'Cajero/Vendedor',
+        'print_job',
+        id
+      );
+    } catch {
+      // ignore
+    }
+
+    this.notifyListeners({ handled: true, mode: 'pending' });
+  },
+
+  async discardJob(id: string, reason?: string, user?: string): Promise<void> {
+    // Los vendedores no descartan impresiones: se marcan como anuladas para auditoría
+    await this.voidJob(id, reason || 'Anulada por el usuario', user);
+  },
+
+  async discardAllPending(): Promise<void> {
+    // Si se requiere limpiar la cola acumulada, se marcan como anuladas en vez de eliminarlas
+    if (!isTauri()) {
+      memoryPendingJobs.forEach((j) => {
+        if (j.status === 'pending') j.status = 'anulada';
+      });
       return;
     }
     const db = await getDb();
-    await db.execute("UPDATE pending_print_jobs SET status = 'discarded' WHERE id = $1", [id]);
+    await db.execute("UPDATE pending_print_jobs SET status = 'anulada' WHERE status = 'pending'");
+  },
+
+  subscribe(listener: (result: {
+    handled: boolean;
+    mode?: 'direct' | 'pending';
+    job?: PendingPrintJob;
+    transaction?: Transaction;
+  }) => void): () => void {
+    jobListeners.push(listener);
+    return () => {
+      jobListeners = jobListeners.filter((l) => l !== listener);
+    };
+  },
+
+  notifyListeners(result: {
+    handled: boolean;
+    mode?: 'direct' | 'pending';
+    job?: PendingPrintJob;
+    transaction?: Transaction;
+  }) {
+    for (const listener of [...jobListeners]) {
+      try {
+        listener(result);
+      } catch (err) {
+        console.error('Error notificando escuchador de impresión:', err);
+      }
+    }
   },
 
   // --- PROCESAR TRABAJO CAPTURADO ---
-  async handleCapturedJob(payload: CapturedJobPayload): Promise<{
+  async handleCapturedJob(payload: CapturedJobPayload, forceSimulate: boolean = false): Promise<{
     handled: boolean;
     mode?: 'direct' | 'pending';
     job?: PendingPrintJob;
     transaction?: Transaction;
   }> {
-    const config = await this.getConfigForPrinter(payload.printerName);
-    if (!config || !config.isEnabled) {
+    let config = await this.getConfigForPrinter(payload.printerName);
+    if (!config) {
+      if (forceSimulate) {
+        config = {
+          id: 'sim_default',
+          printerName: payload.printerName,
+          isEnabled: true,
+          mode: 'pending',
+          priceBwLetter: 0.50,
+          priceColorLetter: 1.50,
+          priceBwLegal: 0.70,
+          priceColorLegal: 2.00,
+          priceBwOther: 1.00,
+          priceColorOther: 3.00,
+          defaultPaymentMethod: 'Efectivo',
+          updatedAt: new Date().toISOString(),
+        };
+      } else {
+        return { handled: false };
+      }
+    } else if (!config.isEnabled && !forceSimulate) {
       return { handled: false };
     }
 
@@ -352,6 +439,8 @@ export const printInterceptorService = {
     const currentShift = await shiftService.getCurrentShift();
     const timestamp = new Date().toISOString();
     const pendingJobId = `job_${Date.now()}_${payload.jobId}`;
+
+    const effectiveMode = forceSimulate ? 'pending' : (config.mode || 'pending');
 
     const newJob: PendingPrintJob = {
       id: pendingJobId,
@@ -366,11 +455,11 @@ export const printInterceptorService = {
       productId: productInfo.id,
       productName: productInfo.name,
       timestamp,
-      status: config.mode === 'direct' ? 'billed' : 'pending',
+      status: effectiveMode === 'direct' ? 'billed' : 'pending',
       shiftId: currentShift?.id,
     };
 
-    if (config.mode === 'direct') {
+    if (effectiveMode === 'direct') {
       // Crear transacción automática
       const now = new Date();
       const ticketNumber = `IMP-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(Math.floor(1000 + Math.random() * 9000))}`;
@@ -458,7 +547,9 @@ export const printInterceptorService = {
         );
       }
 
-      return { handled: true, mode: 'direct', job: newJob, transaction };
+      const result = { handled: true as const, mode: 'direct' as const, job: newJob, transaction };
+      this.notifyListeners(result);
+      return result;
     } else {
       // Modo pendiente
       if (!isTauri()) {
@@ -491,7 +582,9 @@ export const printInterceptorService = {
         );
       }
 
-      return { handled: true, mode: 'pending', job: newJob };
+      const result = { handled: true as const, mode: 'pending' as const, job: newJob };
+      this.notifyListeners(result);
+      return result;
     }
   },
 
@@ -534,36 +627,37 @@ export const printInterceptorService = {
     // Sincronizar impresoras activas al arrancar
     await this.syncMonitoredPrinters();
 
-    if (!isTauri()) {
-      return () => {};
+    const unsubscribe = this.subscribe(onJobHandled);
+
+    let tauriUnlisten: UnlistenFn | undefined;
+    if (isTauri()) {
+      try {
+        tauriUnlisten = await listen<{
+          job_id: number;
+          printer_name: string;
+          document_name: string;
+          pages: number;
+          is_color: boolean;
+          paper_size: string;
+        }>('print-job-captured', async (event) => {
+          const payload = event.payload;
+          await this.handleCapturedJob({
+            jobId: payload.job_id,
+            printerName: payload.printer_name,
+            documentName: payload.document_name,
+            pages: payload.pages,
+            isColor: payload.is_color,
+            paperSize: payload.paper_size,
+          });
+        });
+      } catch (err) {
+        console.error('Error registrando escuchador de impresiones:', err);
+      }
     }
 
-    try {
-      const unlisten = await listen<{
-        job_id: number;
-        printer_name: string;
-        document_name: string;
-        pages: number;
-        is_color: boolean;
-        paper_size: string;
-      }>('print-job-captured', async (event) => {
-        const payload = event.payload;
-        const res = await this.handleCapturedJob({
-          jobId: payload.job_id,
-          printerName: payload.printer_name,
-          documentName: payload.document_name,
-          pages: payload.pages,
-          isColor: payload.is_color,
-          paperSize: payload.paper_size,
-        });
-        if (res.handled) {
-          onJobHandled(res);
-        }
-      });
-      return unlisten;
-    } catch (err) {
-      console.error('Error registrando escuchador de impresiones:', err);
-      return () => {};
-    }
+    return () => {
+      unsubscribe();
+      if (tauriUnlisten) tauriUnlisten();
+    };
   },
 };

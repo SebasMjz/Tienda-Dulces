@@ -27,6 +27,9 @@ import {
   QrCode,
   Tag,
   PackageMinus,
+  Printer,
+  FileText,
+  Palette,
 } from 'lucide-react';
 import type { Product, Transaction, AuditLog, CashShift, User } from '@/types';
 import { formatBs } from '@/utils/currency';
@@ -300,11 +303,23 @@ export function Reports({
 
   const maxHourly = useMemo(() => Math.max(1, ...hourlySales.map((d) => d.value)), [hourlySales]);
 
+  // Top 5 Dulces (Excluye impresiones y servicios)
   const topProducts = useMemo(() => {
     const map = new Map<string, { units: number; revenue: number; emoji: string }>();
     for (const t of completedTx) {
       for (const item of t.items) {
-        const prod = products.find((p) => p.name === item.name);
+        const prod = products.find((p) => p.name === item.name || p.id === item.name);
+        const isService =
+          t.saleType === 'print_auto' ||
+          t.saleType === 'print_manual' ||
+          prod?.isService ||
+          prod?.category === 'Servicios' ||
+          item.name.toLowerCase().includes('impresión') ||
+          item.name.toLowerCase().includes('impresion');
+
+        // Los servicios NO entran al top de dulces
+        if (isService) continue;
+
         const existing = map.get(item.name) || {
           units: 0,
           revenue: 0,
@@ -318,6 +333,70 @@ export function Reports({
 
     return Array.from(map.entries())
       .map(([name, data]) => ({ name, ...data }))
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
+  }, [completedTx, products]);
+
+  // Ranking de Servicios de Impresión más pedidos
+  const topServices = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        paperSize: string;
+        colorMode: string;
+        isColor: boolean;
+        units: number;
+        revenue: number;
+        ordersCount: number;
+      }
+    >();
+
+    for (const t of completedTx) {
+      for (const item of t.items) {
+        const prod = products.find((p) => p.name === item.name || p.id === item.name);
+        const isService =
+          t.saleType === 'print_auto' ||
+          t.saleType === 'print_manual' ||
+          prod?.isService ||
+          prod?.category === 'Servicios' ||
+          item.name.toLowerCase().includes('impresión') ||
+          item.name.toLowerCase().includes('impresion');
+
+        if (!isService) continue;
+
+        const lower = item.name.toLowerCase();
+        let paperSize = 'Carta';
+        if (lower.includes('a4')) paperSize = 'A4';
+        else if (lower.includes('doble carta')) paperSize = 'Doble Carta';
+        else if (lower.includes('oficio') || lower.includes('legal')) paperSize = 'Oficio';
+        else if (lower.includes('carta')) paperSize = 'Carta';
+
+        const isColor = lower.includes('color') && !lower.includes('sin color');
+        const colorMode = isColor ? 'Color' : 'Blanco y Negro';
+        const key = `${paperSize}_${colorMode}`;
+        const displayName = `Impresión ${paperSize} (${colorMode})`;
+
+        const existing = map.get(key) || {
+          key,
+          name: displayName,
+          paperSize,
+          colorMode,
+          isColor,
+          units: 0,
+          revenue: 0,
+          ordersCount: 0,
+        };
+
+        existing.units += item.quantity;
+        existing.revenue += item.price * item.quantity;
+        existing.ordersCount += 1;
+        map.set(key, existing);
+      }
+    }
+
+    return Array.from(map.values())
       .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 5);
   }, [completedTx, products]);
@@ -1102,33 +1181,96 @@ export function Reports({
             </div>
           </div>
 
-          {/* Top Products */}
-          <div className="bg-white rounded-3xl border border-rose-100 p-6 shadow-sm">
-            <h3 className="text-base font-bold text-slate-800 mb-1">Top 5 Dulces más vendidos</h3>
-            <p className="text-xs text-slate-400 mb-5">Productos con mayor recaudación en caja</p>
-
-            <div className="space-y-3">
-              {topProducts.map((p, idx) => (
-                <div key={p.name} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                  <div className="flex items-center gap-3">
-                    <span className="w-6 text-center font-bold text-xs text-slate-400">#{idx + 1}</span>
-                    <span className="text-2xl">{p.emoji}</span>
-                    <div>
-                      <p className="font-semibold text-sm text-slate-800">{p.name}</p>
-                      <p className="text-xs text-slate-400">{p.units} unidades vendidas</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-bold text-sm text-slate-800">{formatBs(p.revenue)}</p>
-                    <p className="text-[11px] text-emerald-600 font-medium">
-                      {totalSales > 0 ? ((p.revenue / totalSales) * 100).toFixed(1) : 0}% del total
-                    </p>
-                  </div>
+          {/* Rankings: Top Dulces y Servicios de Impresión */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Top 5 Dulces */}
+            <div className="bg-white rounded-3xl border border-rose-100 p-6 shadow-sm flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-xl">🍬</span>
+                  <h3 className="text-base font-bold text-slate-800">Top 5 Dulces más vendidos</h3>
                 </div>
-              ))}
-              {topProducts.length === 0 && (
-                <p className="text-sm text-slate-400 text-center py-6">Aún no hay ventas registradas.</p>
-              )}
+                <p className="text-xs text-slate-400 mb-5">Productos de dulcería con mayor recaudación en caja</p>
+
+                <div className="space-y-3">
+                  {topProducts.map((p, idx) => (
+                    <div key={p.name} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                      <div className="flex items-center gap-3">
+                        <span className="w-6 text-center font-bold text-xs text-slate-400">#{idx + 1}</span>
+                        <span className="text-2xl">{p.emoji}</span>
+                        <div>
+                          <p className="font-semibold text-sm text-slate-800">{p.name}</p>
+                          <p className="text-xs text-slate-400">{p.units} unidades vendidas</p>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-sm text-slate-800">{formatBs(p.revenue)}</p>
+                        <p className="text-[11px] text-emerald-600 font-medium">
+                          {totalSales > 0 ? ((p.revenue / totalSales) * 100).toFixed(1) : 0}% del total
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                  {topProducts.length === 0 && (
+                    <p className="text-sm text-slate-400 text-center py-6">Aún no hay ventas de dulces registradas.</p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Servicios Más Pedidos */}
+            <div className="bg-white rounded-3xl border border-rose-100 p-6 shadow-sm flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <div className="w-7 h-7 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                    <Printer className="w-4 h-4" />
+                  </div>
+                  <h3 className="text-base font-bold text-slate-800">Servicios de Impresión más pedidos</h3>
+                </div>
+                <p className="text-xs text-slate-400 mb-5">Desglose por formato (A4, Carta, Oficio) y modo de color</p>
+
+                <div className="space-y-3">
+                  {topServices.map((s, idx) => (
+                    <div key={s.key} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 hover:border-indigo-100 transition-colors">
+                      <div className="flex items-center gap-3">
+                        <span className="w-6 text-center font-bold text-xs text-slate-400">#{idx + 1}</span>
+                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          s.isColor ? 'bg-purple-100 text-purple-700' : 'bg-slate-200 text-slate-700'
+                        }`}>
+                          {s.isColor ? <Palette className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-bold text-sm text-slate-800">{s.name}</p>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-100">
+                              {s.paperSize}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                              s.isColor
+                                ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}>
+                              {s.colorMode}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400 mt-0.5">
+                            {s.units} página(s) impresas · {s.ordersCount} servicio(s)
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-sm text-slate-800">{formatBs(s.revenue)}</p>
+                        <p className="text-[11px] text-indigo-600 font-medium">
+                          {totalSales > 0 ? ((s.revenue / totalSales) * 100).toFixed(1) : 0}% del total
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                  {topServices.length === 0 && (
+                    <p className="text-sm text-slate-400 text-center py-6">Aún no hay impresiones registradas en este período.</p>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>

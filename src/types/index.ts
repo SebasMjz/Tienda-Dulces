@@ -72,7 +72,7 @@ export interface PrinterConfig {
   updatedAt: string;
 }
 
-export type PendingPrintJobStatus = 'pending' | 'billed' | 'discarded';
+export type PendingPrintJobStatus = 'pending' | 'billed' | 'discarded' | 'anulada';
 
 export interface PendingPrintJob {
   id: string;
@@ -90,6 +90,9 @@ export interface PendingPrintJob {
   status: PendingPrintJobStatus;
   transactionId?: string;
   shiftId?: string;
+  voidReason?: string;
+  voidedAt?: string;
+  voidedBy?: string;
 }
 
 export interface AuditLog {
@@ -98,7 +101,7 @@ export interface AuditLog {
   user: string;
   action: string;
   details: string;
-  entityType?: 'transaction' | 'shift' | 'product' | 'system';
+  entityType?: 'transaction' | 'shift' | 'product' | 'system' | 'print_job';
   entityId?: string;
 }
 
@@ -119,7 +122,7 @@ export interface StockEntry {
   user: string;
 }
 
-export type View = 'pos' | 'inventory' | 'sales' | 'reports' | 'cash' | 'users' | 'settings';
+export type View = 'pos' | 'inventory' | 'sales' | 'cash' | 'movements' | 'reports' | 'users' | 'settings';
 
 export type StockStatus = 'Normal' | 'Bajo stock' | 'Agotado';
 
