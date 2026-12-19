@@ -33,7 +33,7 @@ export const salesService = {
       cancelled_by: string | null;
       sale_type: string | null;
       external_job_ref: string | null;
-    }[]>('SELECT * FROM transactions ORDER BY date DESC, time DESC');
+    }[]>('SELECT * FROM transactions ORDER BY rowid DESC');
 
     return rows.map((r) => ({
       id: r.id,

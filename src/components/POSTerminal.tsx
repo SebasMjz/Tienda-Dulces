@@ -23,6 +23,7 @@ import {
 import type { Product, CartItem, PaymentMethod, Transaction, EnabledPayments, CashShift, User, PendingPrintJob } from '@/types';
 import { CATEGORIES, CATEGORY_COLORS } from '@/constants';
 import { formatBs } from '@/utils/currency';
+import { getLocalDateString } from '@/utils/date';
 import { playSuccessSound } from '@/utils/sound';
 import { printInterceptorService } from '@/services/printInterceptorService';
 
@@ -153,7 +154,7 @@ export function POSTerminal({
     const transaction: Transaction = {
       id: txId,
       ticketNumber,
-      date: now.toISOString().split('T')[0],
+      date: getLocalDateString(now),
       time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       cashier: cashierName,
       items: [
@@ -280,12 +281,16 @@ export function POSTerminal({
 
   const change = cashReceived ? Math.max(0, parseFloat(cashReceived) - total) : 0;
 
+  const isUnlimitedProduct = (p: Product) =>
+    Boolean(p.isService || p.category === 'Servicios' || p.id.startsWith('SERV-IMP-'));
+
   const addToCart = (product: Product) => {
-    if (product.stock <= 0) return;
+    const unlimited = isUnlimitedProduct(product);
+    if (!unlimited && product.stock <= 0) return;
     setCart((prev) => {
       const existing = prev.find((i) => i.product.id === product.id);
       if (existing) {
-        if (existing.quantity >= product.stock) return prev;
+        if (!unlimited && existing.quantity >= product.stock) return prev;
         return prev.map((i) =>
           i.product.id === product.id ? { ...i, quantity: i.quantity + 1 } : i
         );
@@ -300,7 +305,7 @@ export function POSTerminal({
         .map((i) => {
           if (i.product.id !== id) return i;
           const newQty = i.quantity + delta;
-          if (newQty > i.product.stock) return i;
+          if (!isUnlimitedProduct(i.product) && newQty > i.product.stock) return i;
           return { ...i, quantity: newQty };
         })
         .filter((i) => i.quantity > 0)
@@ -324,7 +329,7 @@ export function POSTerminal({
     const transaction: Transaction = {
       id: `t${Date.now()}`,
       ticketNumber: `A-${String(Math.floor(Math.random() * 900) + 200)}`,
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateString(),
       time: new Date().toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' }),
       cashier: cashierName,
       items: cart.map((i) => ({ name: i.product.name, quantity: i.quantity, price: i.product.price })),
@@ -586,8 +591,9 @@ export function POSTerminal({
         <div className="flex-1 overflow-y-auto -mx-1 px-1">
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 pb-2">
             {filtered.map((product) => {
-              const outOfStock = product.stock <= 0;
-              const lowStock = product.stock > 0 && product.stock < product.minStock;
+              const unlimited = isUnlimitedProduct(product);
+              const outOfStock = !unlimited && product.stock <= 0;
+              const lowStock = !unlimited && product.stock > 0 && product.stock < product.minStock;
               return (
                 <button
                   key={product.id}
@@ -626,8 +632,8 @@ export function POSTerminal({
 
                   <div className="flex items-center justify-between">
                     <span className="text-lg font-bold text-brand-600">Bs {product.price}</span>
-                    <span className={`text-xs font-medium ${outOfStock ? 'text-slate-400' : lowStock ? 'text-orange-500' : 'text-slate-500'}`}>
-                      {product.stock} pzs
+                    <span className={`text-xs font-medium ${unlimited ? 'text-indigo-600 font-semibold' : outOfStock ? 'text-slate-400' : lowStock ? 'text-orange-500' : 'text-slate-500'}`}>
+                      {unlimited ? 'Sin límite' : `${product.stock} pzs`}
                     </span>
                   </div>
                 </button>

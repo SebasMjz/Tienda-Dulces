@@ -51,15 +51,16 @@ import type {
 } from '@/types';
 import { BS_DENOMINATIONS, CATEGORIES, CATEGORY_COLORS, CATEGORY_PILL_BG } from '@/constants';
 import { formatBs } from '@/utils/currency';
+import { getLocalDateString } from '@/utils/date';
 import { auditService } from '@/services/auditService';
 import { printService } from '@/services/printService';
-import { printInterceptorService } from '@/services/printInterceptorService';
 
 interface CashRegisterProps {
   shift: CashShift | null;
-  setShift: React.Dispatch<React.SetStateAction<CashShift | null>>;
   history: CashShift[];
-  setHistory: React.Dispatch<React.SetStateAction<CashShift[]>>;
+  onOpenShift: (newShift: CashShift) => Promise<void>;
+  onCloseShift: (closedShift: CashShift) => Promise<void>;
+  onAddMovement: (shiftId: string, movement: CashMovement) => Promise<void>;
   currentUser: User;
   enabledPayments: EnabledPayments;
   transactions?: Transaction[];
@@ -107,9 +108,10 @@ function round2(n: number): number {
 
 export function CashRegister({
   shift,
-  setShift,
   history,
-  setHistory,
+  onOpenShift,
+  onCloseShift,
+  onAddMovement,
   currentUser,
   enabledPayments,
   transactions = [],
@@ -167,8 +169,10 @@ export function CashRegister({
   const [reopenReason, setReopenReason] = useState('');
   const [isReopening, setIsReopening] = useState(false);
 
-  // Paginación de Historial de Arqueos
+  // Paginación y filtros de Historial de Arqueos
   const [historyPage, setHistoryPage] = useState(1);
+  const [historyDateFilter, setHistoryDateFilter] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
   const historyPerPage = 6;
 
   // Paginación de Auditoría
@@ -323,7 +327,7 @@ export function CashRegister({
   };
 
   // Agregar movimiento en dinero (Ingreso, Retiro, Gasto)
-  const addMovement = (type: 'Ingreso' | 'Retiro' | 'Gasto', amount: number, description: string) => {
+  const addMovement = async (type: 'Ingreso' | 'Retiro' | 'Gasto', amount: number, description: string) => {
     if (!shift) return;
     const movement: CashMovement = {
       id: `m${Date.now()}`,
@@ -334,16 +338,21 @@ export function CashRegister({
       amount: type === 'Ingreso' ? Math.abs(amount) : -Math.abs(amount),
       user: currentUser.name,
     };
-    setShift({ ...shift, movements: [...shift.movements, movement] });
-    setShowMovementModal(null);
+    try {
+      await onAddMovement(shift.id, movement);
+      setShowMovementModal(null);
 
-    auditService.log(
-      'MOVIMIENTO_CAJA',
-      `${type} manual de ${formatBs(amount)} en ${shift.cashRegister}. Motivo: ${description}`,
-      currentUser.name,
-      'shift',
-      shift.id
-    );
+      auditService.log(
+        'MOVIMIENTO_CAJA',
+        `${type} manual de ${formatBs(amount)} en ${shift.cashRegister}. Motivo: ${description}`,
+        currentUser.name,
+        'shift',
+        shift.id
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(`Error al registrar movimiento de caja: ${msg}`);
+    }
   };
 
   // Agregar retiro de producto / merma / degustación
@@ -367,38 +376,29 @@ export function CashRegister({
       user: currentUser.name,
     };
 
-    setShift({ ...shift, movements: [...shift.movements, movement] });
+    try {
+      await onAddMovement(shift.id, movement);
 
-    if (onProductWithdrawal) {
-      await onProductWithdrawal(product.id, quantity, reason);
+      if (onProductWithdrawal) {
+        await onProductWithdrawal(product.id, quantity, reason);
+      }
+
+      setShowMovementModal(null);
+
+      auditService.log(
+        'RETIRO_PRODUCTO',
+        `Retiro de producto de inventario en ${shift.cashRegister}: ${quantity}x ${product.name} (Valor costo: ${formatBs(totalCostValue)}). Motivo: ${reason}`,
+        currentUser.name,
+        'product',
+        product.id
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(`Error al registrar retiro de producto: ${msg}`);
     }
-
-    setShowMovementModal(null);
-
-    auditService.log(
-      'RETIRO_PRODUCTO',
-      `Retiro de producto de inventario en ${shift.cashRegister}: ${quantity}x ${product.name} (Valor costo: ${formatBs(totalCostValue)}). Motivo: ${reason}`,
-      currentUser.name,
-      'product',
-      product.id
-    );
   };
 
-  const handleTryCloseShift = async () => {
-    try {
-      const pendingCount = await printInterceptorService.getPendingCount();
-      if (pendingCount > 0) {
-        const proceed = window.confirm(
-          `Atención: Existen ${pendingCount} trabajo(s) de impresión pendiente(s) de cobro en el POS.\n\n¿Deseas cerrar el turno de todos modos? Las impresiones permanecerán activas para el siguiente turno (no se eliminan ni descartan).`
-        );
-        if (!proceed) {
-          return;
-        }
-      }
-    } catch (e) {
-      console.warn('Error verificando impresiones pendientes:', e);
-    }
-
+  const handleTryCloseShift = () => {
     if (isUnbalanced && !notes.trim()) {
       setNotesError(true);
       return;
@@ -418,11 +418,19 @@ export function CashRegister({
       stockNotesPart = ` | Discrepancias en Arqueo Físico de Stock: ${discList}`;
     }
 
-    const finalNotes = notes.trim()
+    const reopenTags = (shift.notes || '')
+      .split(' | ')
+      .map((part) => part.trim())
+      .filter((part) => part.includes('Reabierta'));
+    const reopenSuffix = reopenTags.length > 0 ? ` | ${reopenTags.join(' | ')}` : '';
+
+    const baseNotes = notes.trim()
       ? `${notes.trim()}${stockNotesPart}`
       : isUnbalanced
       ? `Descuadre no especificado${stockNotesPart}`
       : `Arqueo cuadrado, sin observaciones.${stockNotesPart}`;
+
+    const finalNotes = `${baseNotes}${reopenSuffix}`;
 
     const closed: CashShift = {
       ...shift,
@@ -442,34 +450,38 @@ export function CashRegister({
       notes: finalNotes,
       denominationBreakdown: useManual ? undefined : denoms.filter((d) => d.quantity > 0),
     };
-    setHistory((prev) => [closed, ...prev]);
-    setShift(null);
-    setClosedOk(true);
-    setShowConfirmClose(false);
-    setShowDeclaration(false);
-    setClosingStep(1);
-    setStockConfirmations({});
-    setNotes('');
-    setNotesError(false);
-    setManualCount('');
-    setCountedCard('');
-    setCountedQr('');
-    setCardReference('');
-    setQrReference('');
-    setDenoms(BS_DENOMINATIONS.map((d) => ({ ...d, quantity: 0 })));
+    try {
+      await onCloseShift(closed);
+      setClosedOk(true);
+      setShowConfirmClose(false);
+      setShowDeclaration(false);
+      setClosingStep(1);
+      setStockConfirmations({});
+      setNotes('');
+      setNotesError(false);
+      setManualCount('');
+      setCountedCard('');
+      setCountedQr('');
+      setCardReference('');
+      setQrReference('');
+      setDenoms(BS_DENOMINATIONS.map((d) => ({ ...d, quantity: 0 })));
 
-    auditService.log(
-      'CIERRE_CAJA',
-      `Cierre de turno en ${closed.cashRegister} por ${currentUser.name}. Declarado: ${formatBs(totalCounted)} | Esperado: ${formatBs(totalExpected)} | Diferencia: ${formatBs(totalDifference)}. Stock verificado: ${confirmedStockCount}/${physicalProducts.length}. Notas: ${closed.notes}`,
-      currentUser.name,
-      'shift',
-      closed.id
-    );
+      auditService.log(
+        'CIERRE_CAJA',
+        `Cierre de turno en ${closed.cashRegister} por ${currentUser.name}. Declarado: ${formatBs(totalCounted)} | Esperado: ${formatBs(totalExpected)} | Diferencia: ${formatBs(totalDifference)}. Stock verificado: ${confirmedStockCount}/${physicalProducts.length}. Notas: ${closed.notes}`,
+        currentUser.name,
+        'shift',
+        closed.id
+      );
 
-    setTimeout(() => setClosedOk(false), 3000);
+      setTimeout(() => setClosedOk(false), 3000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(`No se pudo cerrar la caja en la base de datos: ${msg}`);
+    }
   };
 
-  const handleOpenShift = (amount: number) => {
+  const handleOpenShift = async (amount: number) => {
     const now = new Date();
     const fresh: CashShift = {
       id: `shift-${Date.now()}`,
@@ -477,7 +489,7 @@ export function CashRegister({
       branch: 'Sucursal Cochabamba - Tiquipaya',
       cashier: currentUser?.name || 'Personal Dulzzi',
       cashierId: currentUser?.id || 'u_admin',
-      date: now.toISOString().split('T')[0],
+      date: getLocalDateString(now),
       openingTime: now.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' }),
       openingAmount: Math.max(0, amount),
       status: 'Abierta',
@@ -493,17 +505,33 @@ export function CashRegister({
         },
       ],
     };
-    setShift(fresh);
-    setShowOpenModal(false);
-    setInspectingShift(null);
+    try {
+      await onOpenShift(fresh);
+      setShowOpenModal(false);
+      setInspectingShift(null);
+      setShowDeclaration(false);
+      setClosingStep(1);
+      setStockConfirmations({});
+      setNotes('');
+      setNotesError(false);
+      setManualCount('');
+      setCountedCard('');
+      setCountedQr('');
+      setCardReference('');
+      setQrReference('');
+      setDenoms(BS_DENOMINATIONS.map((d) => ({ ...d, quantity: 0 })));
 
-    auditService.log(
-      'APERTURA_CAJA',
-      `Apertura de turno en ${fresh.cashRegister} por ${fresh.cashier} con fondo inicial de ${formatBs(fresh.openingAmount)}.`,
-      fresh.cashier,
-      'shift',
-      fresh.id
-    );
+      auditService.log(
+        'APERTURA_CAJA',
+        `Apertura de turno en ${fresh.cashRegister} por ${fresh.cashier} con fondo inicial de ${formatBs(fresh.openingAmount)}.`,
+        fresh.cashier,
+        'shift',
+        fresh.id
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(`No se pudo abrir la caja: ${msg}`);
+    }
   };
 
   const handleConfirmReopen = async () => {
@@ -557,12 +585,43 @@ export function CashRegister({
     }
   };
 
-  // Paginación para historial
-  const totalHistoryPages = Math.max(1, Math.ceil(history.length / historyPerPage));
+  // Filtrado, paginación y agrupación por fecha para historial
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return history.filter((s) => {
+      const matchDate = !historyDateFilter || s.date === historyDateFilter;
+      const matchSearch =
+        !q ||
+        s.cashier.toLowerCase().includes(q) ||
+        s.date.includes(q) ||
+        (s.notes && s.notes.toLowerCase().includes(q));
+      return matchDate && matchSearch;
+    });
+  }, [history, historyDateFilter, historySearch]);
+
+  const totalHistoryPages = Math.max(1, Math.ceil(filteredHistory.length / historyPerPage));
+  const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+
   const pagedHistory = useMemo(() => {
-    const start = (historyPage - 1) * historyPerPage;
-    return history.slice(start, start + historyPerPage);
-  }, [history, historyPage]);
+    const start = (safeHistoryPage - 1) * historyPerPage;
+    return filteredHistory.slice(start, start + historyPerPage);
+  }, [filteredHistory, safeHistoryPage]);
+
+  const groupedPagedHistory = useMemo(() => {
+    const groups: { date: string; shifts: CashShift[] }[] = [];
+    const map = new Map<string, CashShift[]>();
+    for (const s of pagedHistory) {
+      const key = s.date || 'Sin fecha';
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+        groups.push({ date: key, shifts: list });
+      }
+      list.push(s);
+    }
+    return groups;
+  }, [pagedHistory]);
 
   // Paginación para auditoría
   const totalAuditPages = Math.max(1, Math.ceil(auditLogs.length / auditPerPage));
@@ -791,120 +850,197 @@ export function CashRegister({
           </div>
         )}
 
-        {/* PESTAÑA 2: HISTORIAL DE ARQUEOS (CON PAGINACIÓN) */}
+        {/* PESTAÑA 2: HISTORIAL DE ARQUEOS (AGRUPADO POR FECHA, CON BUSCADOR Y PAGINACIÓN) */}
         {activeTab === 'history' && (
-          <div className="bg-white rounded-3xl border border-rose-100 p-6 shadow-sm space-y-4">
+          <div className="bg-white rounded-3xl border border-rose-100 p-6 shadow-sm space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
                 <h3 className="text-base font-bold text-slate-800">Historial de Turnos y Arqueos Cerrados</h3>
                 <p className="text-xs text-slate-400">
-                  Selecciona cualquier turno para abrir su <strong>pantalla completa</strong> de gestión de ventas, arqueo y reapertura
+                  Agrupados por fecha · Selecciona cualquier turno para abrir su <strong>pantalla completa</strong> de gestión
                 </p>
               </div>
-              <div className="text-xs text-slate-500 bg-rose-50/60 px-3 py-1.5 rounded-xl border border-rose-100">
-                Total Registrados: <strong className="text-slate-700">{history.length}</strong> (Página {historyPage} de {totalHistoryPages})
+              <div className="text-xs text-slate-500 bg-rose-50/60 px-3 py-1.5 rounded-xl border border-rose-100 self-start sm:self-auto">
+                Registrados: <strong className="text-slate-700">{filteredHistory.length}</strong>
+                {filteredHistory.length !== history.length && ` de ${history.length}`} · Página {safeHistoryPage} de {totalHistoryPages}
               </div>
             </div>
 
-            {history.length === 0 ? (
+            {/* Buscador por fecha y texto */}
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-slate-50 border border-slate-200 focus-within:ring-2 focus-within:ring-brand-200">
+                <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+                <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">Fecha:</span>
+                <input
+                  type="date"
+                  value={historyDateFilter}
+                  onChange={(e) => {
+                    setHistoryDateFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                  className="bg-transparent text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+                />
+              </div>
+
+              <div className="flex-1 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-slate-50 border border-slate-200 focus-within:ring-2 focus-within:ring-brand-200">
+                <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  placeholder="Buscar por cajero o nota de arqueo..."
+                  value={historySearch}
+                  onChange={(e) => {
+                    setHistorySearch(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                  className="flex-1 bg-transparent text-xs text-slate-700 outline-none"
+                />
+              </div>
+
+              {(historyDateFilter || historySearch) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryDateFilter('');
+                    setHistorySearch('');
+                    setHistoryPage(1);
+                  }}
+                  className="px-3.5 py-2 rounded-2xl bg-rose-50 hover:bg-rose-100 text-brand-600 text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Limpiar filtros
+                </button>
+              )}
+            </div>
+
+            {filteredHistory.length === 0 ? (
               <div className="py-12 text-center text-slate-400 text-sm">
                 <Vault className="w-12 h-12 mx-auto text-slate-300 mb-2" />
-                <p className="font-semibold text-slate-600">Aún no hay arqueos cerrados en el historial.</p>
-                <p className="text-xs">Los turnos cerrados aparecerán aquí para revisión y auditoría.</p>
+                <p className="font-semibold text-slate-600">
+                  {history.length === 0
+                    ? 'Aún no hay arqueos cerrados en el historial.'
+                    : 'No hay cajas que coincidan con el filtro seleccionado.'}
+                </p>
+                <p className="text-xs">
+                  {history.length === 0
+                    ? 'Los turnos cerrados aparecerán aquí para revisión y auditoría.'
+                    : 'Prueba seleccionando otra fecha o limpiando los filtros.'}
+                </p>
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {pagedHistory.map((s) => {
-                    const shiftTxs = transactions.filter((t) => t.shiftId === s.id);
-                    const salesCount = shiftTxs.length;
-                    const totalDiff = s.difference ?? 0;
+                <div className="space-y-6">
+                  {groupedPagedHistory.map((group) => {
+                    const dayShiftsTotal = filteredHistory.filter((s) => s.date === group.date).length;
+                    const dayCashCounted = group.shifts.reduce((sum, s) => sum + (s.countedCash ?? 0), 0);
 
                     return (
-                      <div
-                        key={s.id}
-                        className="rounded-2xl border border-slate-200 hover:border-brand-300 p-4 bg-white hover:shadow-md transition-all flex flex-col justify-between group"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2 mb-2">
-                            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                              {s.date}
-                            </span>
-                            <span
-                              className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                                totalDiff === 0
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : totalDiff > 0
-                                  ? 'bg-sky-50 text-sky-700 border border-sky-200'
-                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
-                              }`}
-                            >
-                              {totalDiff > 0 ? '+' : ''}{formatBs(totalDiff)}
+                      <div key={group.date} className="space-y-3">
+                        {/* Cabecera de grupo por día */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-rose-50/70 border border-rose-100">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="w-4 h-4 text-brand-500" />
+                            <span className="text-sm font-bold text-slate-800">{group.date}</span>
+                            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white text-brand-600 border border-rose-200">
+                              {dayShiftsTotal} {dayShiftsTotal === 1 ? 'caja' : 'cajas'}
                             </span>
                           </div>
-
-                          <div className="space-y-1 text-xs text-slate-500 mb-3">
-                            <div className="flex justify-between">
-                              <span>Horario:</span>
-                              <span className="font-semibold text-slate-700">{s.openingTime} → {s.closingTime || '—'}</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span>Cajero:</span>
-                              <span className="font-semibold text-slate-700">{s.cashier}</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span>Ventas de esta caja:</span>
-                              <span className="font-bold text-brand-600">{salesCount} ventas</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span>Efectivo contado:</span>
-                              <span className="font-semibold text-slate-700">{formatBs(s.countedCash ?? 0)}</span>
-                            </div>
-                          </div>
-
-                          {s.notes && (
-                            <p className="text-[11px] text-slate-500 bg-slate-50 p-2 rounded-xl line-clamp-2 italic mb-3">
-                              "{s.notes}"
-                            </p>
-                          )}
+                          <span className="text-xs font-semibold text-slate-600">
+                            Efectivo contado (en esta página):{' '}
+                            <strong className="text-slate-800">{formatBs(dayCashCounted)}</strong>
+                          </span>
                         </div>
 
-                        <div className="flex gap-2 pt-2 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => setInspectingShift(s)}
-                            className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-brand-500 to-accent-500 text-white font-bold text-xs hover:from-brand-600 hover:to-accent-600 transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            Gestionar Ventas (Pantalla Completa)
-                          </button>
-                          {isAdmin && (
-                            <button
-                              type="button"
-                              title={
-                                isShiftOpen
-                                  ? 'No es posible reabrir una caja anterior mientras haya un turno abierto'
-                                  : 'Reabrir caja para correcciones de ventas'
-                              }
-                              onClick={() => {
-                                if (isShiftOpen) {
-                                  alert(
-                                    `No puedes reabrir esta caja anterior porque actualmente existe una caja abierta (${shift?.cashRegister}, cajero: ${shift?.cashier}).\n\nDebes arquear y cerrar la caja actual antes de reabrir un turno previo.`
-                                  );
-                                  return;
-                                }
-                                setReopenTargetShift(s);
-                              }}
-                              className={`p-2 rounded-xl border transition-colors cursor-pointer ${
-                                isShiftOpen
-                                  ? 'bg-slate-100 text-slate-400 border-slate-200'
-                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'
-                              }`}
-                            >
-                              <LockOpen className="w-4 h-4" />
-                            </button>
-                          )}
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                          {group.shifts.map((s) => {
+                            const shiftTxs = transactions.filter((t) => t.shiftId === s.id);
+                            const salesCount = shiftTxs.length;
+                            const totalDiff = s.difference ?? 0;
+
+                            return (
+                              <div
+                                key={s.id}
+                                className="rounded-2xl border border-slate-200 hover:border-brand-300 p-4 bg-white hover:shadow-md transition-all flex flex-col justify-between group"
+                              >
+                                <div>
+                                  <div className="flex items-center justify-between gap-2 mb-2">
+                                    <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                                      <Clock className="w-3.5 h-3.5 text-slate-400" />
+                                      {s.openingTime} → {s.closingTime || '—'}
+                                    </span>
+                                    <span
+                                      className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                                        totalDiff === 0
+                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                          : totalDiff > 0
+                                          ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                      }`}
+                                    >
+                                      {totalDiff > 0 ? '+' : ''}{formatBs(totalDiff)}
+                                    </span>
+                                  </div>
+
+                                  <div className="space-y-1 text-xs text-slate-500 mb-3">
+                                    <div className="flex justify-between">
+                                      <span>Cajero:</span>
+                                      <span className="font-semibold text-slate-700">{s.cashier}</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                      <span>Ventas de esta caja:</span>
+                                      <span className="font-bold text-brand-600">{salesCount} ventas</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                      <span>Efectivo contado:</span>
+                                      <span className="font-semibold text-slate-700">{formatBs(s.countedCash ?? 0)}</span>
+                                    </div>
+                                  </div>
+
+                                  {s.notes && (
+                                    <p className="text-[11px] text-slate-500 bg-slate-50 p-2 rounded-xl line-clamp-2 italic mb-3">
+                                      "{s.notes}"
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex gap-2 pt-2 border-t border-slate-100">
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectingShift(s)}
+                                    className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-brand-500 to-accent-500 text-white font-bold text-xs hover:from-brand-600 hover:to-accent-600 transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    Gestionar Ventas (Pantalla Completa)
+                                  </button>
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      title={
+                                        isShiftOpen
+                                          ? 'No es posible reabrir una caja anterior mientras haya un turno abierto'
+                                          : 'Reabrir caja para correcciones de ventas'
+                                      }
+                                      onClick={() => {
+                                        if (isShiftOpen) {
+                                          alert(
+                                            `No puedes reabrir esta caja anterior porque actualmente existe una caja abierta (${shift?.cashRegister}, cajero: ${shift?.cashier}).\n\nDebes arquear y cerrar la caja actual antes de reabrir un turno previo.`
+                                          );
+                                          return;
+                                        }
+                                        setReopenTargetShift(s);
+                                      }}
+                                      className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                                        isShiftOpen
+                                          ? 'bg-slate-100 text-slate-400 border-slate-200'
+                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'
+                                      }`}
+                                    >
+                                      <LockOpen className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     );
@@ -915,24 +1051,24 @@ export function CashRegister({
                 {totalHistoryPages > 1 && (
                   <div className="flex items-center justify-between pt-4 border-t border-slate-100 text-xs">
                     <span className="text-slate-500">
-                      Mostrando {pagedHistory.length} de {history.length} arqueos cerrados
+                      Mostrando {pagedHistory.length} de {filteredHistory.length} arqueos cerrados
                     </span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-                        disabled={historyPage === 1}
+                        disabled={safeHistoryPage === 1}
                         className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 font-semibold text-slate-700"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" /> Anterior
                       </button>
                       <span className="px-3 py-1.5 rounded-xl bg-rose-50 text-brand-600 font-bold border border-rose-100">
-                        {historyPage} / {totalHistoryPages}
+                        {safeHistoryPage} / {totalHistoryPages}
                       </span>
                       <button
                         type="button"
                         onClick={() => setHistoryPage((p) => Math.min(totalHistoryPages, p + 1))}
-                        disabled={historyPage === totalHistoryPages}
+                        disabled={safeHistoryPage === totalHistoryPages}
                         className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 font-semibold text-slate-700"
                       >
                         Siguiente <ChevronRight className="w-3.5 h-3.5" />

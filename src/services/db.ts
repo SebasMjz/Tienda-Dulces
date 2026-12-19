@@ -317,3 +317,18 @@ async function initAdminUser(db: Database) {
     console.error('Error verificando/insertando usuario admin en SQLite:', err);
   }
 }
+
+/**
+ * Elimina todos los registros operativos (ventas, cajas, movimientos, auditoría, entradas de stock e impresiones en cola)
+ * preservando usuarios, productos, categorías y configuración de impresoras/pagos.
+ */
+export async function clearOperationalRecords(): Promise<void> {
+  if (!isTauri()) return;
+  const db = await getDb();
+  await db.execute('DELETE FROM transactions');
+  await db.execute('DELETE FROM cash_movements');
+  await db.execute('DELETE FROM cash_shifts');
+  await db.execute('DELETE FROM audit_logs');
+  await db.execute('DELETE FROM stock_entries');
+  await db.execute('DELETE FROM pending_print_jobs');
+}

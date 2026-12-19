@@ -16,10 +16,10 @@ import {
   RefreshCw,
   CheckCircle2,
   XCircle,
+  AlertTriangle,
 } from 'lucide-react';
 
 import type { EnabledPayments } from '@/types';
-import { printService } from '@/services/printService';
 import { checkDbStatus, type DbStatusInfo } from '@/services/db';
 
 import { PrinterInterceptorSettings } from './PrinterInterceptorSettings';
@@ -29,9 +29,10 @@ interface SettingsProps {
   onQrChange: (img: string | null) => void;
   enabledPayments: EnabledPayments;
   onTogglePayment: (key: keyof EnabledPayments) => void;
+  onClearAllRecords?: () => Promise<void>;
 }
 
-export function Settings({ qrImage, onQrChange, enabledPayments, onTogglePayment }: SettingsProps) {
+export function Settings({ qrImage, onQrChange, enabledPayments, onTogglePayment, onClearAllRecords }: SettingsProps) {
   const [activeTab, setActiveTab] = useState<'general' | 'printers' | 'hardware'>('general');
   const [storeName, setStoreName] = useState('Dulzzi Candy Store');
   const [phone, setPhone] = useState('4-4312345 · 789-01234');
@@ -44,6 +45,32 @@ export function Settings({ qrImage, onQrChange, enabledPayments, onTogglePayment
   const [saved, setSaved] = useState(false);
   const [dbStatus, setDbStatus] = useState<DbStatusInfo | null>(null);
   const [checkingDb, setCheckingDb] = useState(false);
+  const [showClearModal, setShowClearModal] = useState(false);
+  const [clearPassword, setClearPassword] = useState('');
+  const [clearPasswordError, setClearPasswordError] = useState(false);
+  const [clearingDb, setClearingDb] = useState(false);
+  const [clearSuccess, setClearSuccess] = useState(false);
+
+  const handleClearRecords = async () => {
+    if (clearPassword !== 'sebas123') {
+      setClearPasswordError(true);
+      return;
+    }
+    if (!onClearAllRecords) return;
+    setClearPasswordError(false);
+    setClearingDb(true);
+    try {
+      await onClearAllRecords();
+      setShowClearModal(false);
+      setClearPassword('');
+      setClearSuccess(true);
+      setTimeout(() => setClearSuccess(false), 4000);
+    } catch (err: any) {
+      alert(`Error al borrar registros: ${err?.message || err}`);
+    } finally {
+      setClearingDb(false);
+    }
+  };
 
   const handleTestDb = async () => {
     setCheckingDb(true);
@@ -294,6 +321,129 @@ export function Settings({ qrImage, onQrChange, enabledPayments, onTogglePayment
               )}
             </div>
           </SettingsSection>
+
+          {/* Borrar todos los registros operativos */}
+          {onClearAllRecords && (
+            <SettingsSection
+              icon={Trash2}
+              title="Reiniciar Registros de Caja y Ventas"
+              subtitle="Elimina todo el historial operativo para iniciar en limpio"
+            >
+              <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-rose-900 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      Borrar todos los registros operativos
+                    </p>
+                    <p className="text-xs text-rose-700 leading-relaxed">
+                      Elimina permanentemente todas las <strong>ventas, cajas/arqueos, movimientos de caja, auditorías, entradas de stock e impresiones en cola</strong>.
+                      <br />
+                      Se conservan intactos tus <strong>usuarios, productos, categorías, precios de impresoras y configuración</strong>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearPassword('');
+                      setClearPasswordError(false);
+                      setShowClearModal(true);
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition-all flex items-center gap-2 shrink-0 self-start sm:self-auto shadow-sm cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Borrar todos los registros
+                  </button>
+                </div>
+
+                {clearSuccess && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    Todos los registros de ventas, cajas y movimientos fueron eliminados correctamente.
+                  </div>
+                )}
+              </div>
+            </SettingsSection>
+          )}
+        </div>
+      )}
+
+      {/* Modal de confirmación para borrar todos los registros */}
+      {showClearModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4 border border-rose-100">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">¿Borrar todos los registros?</h3>
+                <p className="text-xs text-slate-500">Esta acción es irreversible y limpiará toda la operación histórica.</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-100 text-xs text-rose-800 space-y-1">
+              <p className="font-semibold">Se eliminará permanentemente:</p>
+              <ul className="list-disc list-inside space-y-0.5 text-rose-700">
+                <li>Todas las ventas y tickets</li>
+                <li>Todas las cajas abiertas/cerradas y arqueos</li>
+                <li>Todos los movimientos de caja y auditorías</li>
+                <li>Entradas de stock e impresiones en cola</li>
+              </ul>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Ingresa la contraseña de autorización para confirmar:
+              </label>
+              <input
+                type="password"
+                value={clearPassword}
+                onChange={(e) => {
+                  setClearPassword(e.target.value);
+                  if (clearPasswordError) setClearPasswordError(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && clearPassword === 'sebas123' && !clearingDb) {
+                    handleClearRecords();
+                  }
+                }}
+                placeholder="Contraseña"
+                autoFocus
+                className={`w-full px-4 py-2.5 rounded-xl bg-slate-50 border text-sm font-semibold text-slate-800 outline-none focus:ring-2 ${
+                  clearPasswordError
+                    ? 'border-rose-400 focus:ring-rose-200'
+                    : 'border-slate-200 focus:ring-rose-200'
+                }`}
+              />
+              {clearPasswordError && (
+                <p className="text-xs font-semibold text-rose-600 mt-1">Contraseña incorrecta.</p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowClearModal(false);
+                  setClearPassword('');
+                  setClearPasswordError(false);
+                }}
+                disabled={clearingDb}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleClearRecords}
+                disabled={!clearPassword || clearingDb}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                {clearingDb ? 'Borrando...' : 'Confirmar borrado total'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

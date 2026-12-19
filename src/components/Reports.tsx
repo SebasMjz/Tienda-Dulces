@@ -90,7 +90,7 @@ export function Reports({
     if (activeTab === 'audit' || activeTab === 'admin_control') {
       loadAuditLogs();
     }
-  }, [activeTab]);
+  }, [activeTab, shifts.length, currentShift?.id]);
 
   // Lista unificada de todos los turnos de caja (actual si existe + cerrados)
   const allShifts = useMemo(() => {
@@ -262,10 +262,24 @@ export function Reports({
     return allShifts.filter((s) => s.status === 'Cerrada' && (s.difference ?? 0) !== 0);
   }, [allShifts]);
 
-  // 3. Cajas que fueron reabiertas
+  // 3. Cajas que fueron reabiertas (por notas del turno o por registro de auditoría REAPERTURA_CAJA)
+  const reopenAuditByShiftId = useMemo(() => {
+    const map = new Map<string, AuditLog[]>();
+    for (const log of auditLogs) {
+      if (log.action === 'REAPERTURA_CAJA' && log.entityId) {
+        const list = map.get(log.entityId) || [];
+        list.push(log);
+        map.set(log.entityId, list);
+      }
+    }
+    return map;
+  }, [auditLogs]);
+
   const reopenedShifts = useMemo(() => {
-    return allShifts.filter((s) => (s.notes || '').includes('Reabierta'));
-  }, [allShifts]);
+    return allShifts.filter(
+      (s) => (s.notes || '').includes('Reabierta') || reopenAuditByShiftId.has(s.id)
+    );
+  }, [allShifts, reopenAuditByShiftId]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // MÉTRICAS GENERALES DE VENTAS
@@ -273,7 +287,13 @@ export function Reports({
   const completedTx = useMemo(() => transactions.filter((t) => t.status === 'Completado'), [transactions]);
   const totalSales = useMemo(() => completedTx.reduce((s, t) => s + t.total, 0), [completedTx]);
   const avgTicket = completedTx.length > 0 ? totalSales / completedTx.length : 0;
-  const lowStockCount = useMemo(() => products.filter((p) => p.stock > 0 && p.stock < p.minStock).length, [products]);
+  const lowStockCount = useMemo(
+    () =>
+      products.filter(
+        (p) => !p.isService && p.category !== 'Servicios' && p.stock > 0 && p.stock < p.minStock
+      ).length,
+    [products]
+  );
 
   const cashSales = useMemo(
     () => completedTx.filter((t) => t.paymentMethod === 'Efectivo').reduce((s, t) => s + t.total, 0),
@@ -1016,22 +1036,37 @@ export function Reports({
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {reopenedShifts.map((s) => (
-                    <div key={s.id} className="p-3 rounded-2xl bg-amber-50/50 border border-amber-200 text-xs">
-                      <div className="flex justify-between items-center mb-1">
-                        <span className="font-bold text-slate-800">
-                          {s.cashRegister} · {s.date}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
-                          {s.status}
-                        </span>
+                  {reopenedShifts.map((s) => {
+                    const auditReopens = reopenAuditByShiftId.get(s.id) || [];
+                    const hasReopenInNotes = (s.notes || '').includes('Reabierta');
+                    return (
+                      <div key={s.id} className="p-3 rounded-2xl bg-amber-50/50 border border-amber-200 text-xs">
+                        <div className="flex justify-between items-center mb-1">
+                          <span className="font-bold text-slate-800">
+                            {s.cashRegister} · {s.date} ({s.openingTime} → {s.closingTime || 'Abierta'})
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                            {s.status}
+                          </span>
+                        </div>
+                        <p className="text-slate-600">Cajero responsable: {s.cashier}</p>
+                        {hasReopenInNotes && s.notes && (
+                          <p className="text-[11px] text-amber-900 mt-1 italic font-medium bg-amber-100/50 p-2 rounded-xl">
+                            {s.notes}
+                          </p>
+                        )}
+                        {auditReopens.length > 0 && (
+                          <div className="mt-1.5 space-y-1">
+                            {auditReopens.map((log) => (
+                              <p key={log.id} className="text-[11px] text-amber-900 bg-amber-100/60 p-2 rounded-xl">
+                                <strong>{log.timestamp}:</strong> {log.details}
+                              </p>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                      <p className="text-slate-600">Cajero responsable: {s.cashier}</p>
-                      <p className="text-[11px] text-amber-900 mt-1 italic font-medium bg-amber-100/50 p-2 rounded-xl">
-                        {s.notes}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

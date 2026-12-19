@@ -23,7 +23,7 @@ export const shiftService = {
       opening_amount: number;
       status: string;
       notes: string | null;
-    }[]>("SELECT * FROM cash_shifts WHERE status = 'Abierta' ORDER BY opening_time DESC LIMIT 1");
+    }[]>("SELECT * FROM cash_shifts WHERE status = 'Abierta' ORDER BY rowid DESC LIMIT 1");
 
     if (rows.length === 0) return null;
     const r = rows[0];
@@ -93,7 +93,7 @@ export const shiftService = {
       qr_reference: string | null;
       notes: string | null;
       denomination_breakdown_json: string | null;
-    }[]>("SELECT * FROM cash_shifts WHERE status = 'Cerrada' ORDER BY date DESC, opening_time DESC");
+    }[]>("SELECT * FROM cash_shifts WHERE status = 'Cerrada' ORDER BY rowid DESC");
 
     const result: CashShift[] = [];
     for (const r of rows) {
@@ -150,11 +150,21 @@ export const shiftService = {
 
   async openShift(shift: CashShift): Promise<void> {
     if (!isTauri()) {
+      if (memoryCurrentShift && memoryCurrentShift.status === 'Abierta') {
+        throw new Error('Ya existe una caja abierta. Debe cerrarse antes de abrir un nuevo turno.');
+      }
       memoryCurrentShift = shift;
       return;
     }
 
     const db = await getDb();
+    const existingOpen = await db.select<{ id: string }[]>(
+      "SELECT id FROM cash_shifts WHERE status = 'Abierta' LIMIT 1"
+    );
+    if (existingOpen.length > 0) {
+      throw new Error('Ya existe una caja abierta en el sistema. Debe cerrarse antes de abrir un nuevo turno.');
+    }
+
     await db.execute(
       `INSERT INTO cash_shifts (id, cash_register, branch, cashier, cashier_id, date, opening_time, opening_amount, status)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Abierta')`,
@@ -207,28 +217,7 @@ export const shiftService = {
     );
   },
 
-  async getPendingPrintsCount(): Promise<number> {
-    if (!isTauri()) return 0;
-    try {
-      const db = await getDb();
-      const rows = await db.select<Record<string, unknown>[]>(
-        "SELECT count(*) as count FROM pending_print_jobs WHERE status = 'pending'"
-      );
-      const firstRow = rows[0] || {};
-      return Number(Object.values(firstRow)[0] ?? 0);
-    } catch {
-      return 0;
-    }
-  },
-
   async closeShift(shift: CashShift): Promise<void> {
-    const pendingCount = await this.getPendingPrintsCount();
-    if (pendingCount > 0) {
-      throw new Error(
-        `No se puede cerrar la caja: Existen ${pendingCount} impresión(es) pendiente(s) de cobro. Debe cobrarlas o descartarlas antes de arquear.`
-      );
-    }
-
     if (!isTauri()) {
       memoryClosedShifts = [shift, ...memoryClosedShifts];
       memoryCurrentShift = null;

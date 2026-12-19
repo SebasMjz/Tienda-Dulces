@@ -13,6 +13,8 @@ import {
   FolderPlus,
   DollarSign,
   Info,
+  Edit3,
+  Trash2,
 } from 'lucide-react';
 import type { Product, Category, StockStatus } from '@/types';
 import { CATEGORIES as DEFAULT_CATEGORIES, CATEGORY_COLORS } from '@/constants';
@@ -27,7 +29,12 @@ interface InventoryProps {
   onAddCategory?: (cat: string) => Promise<void>;
 }
 
+function isUnlimitedProduct(p: Product): boolean {
+  return Boolean(p.isService || p.category === 'Servicios' || p.id.startsWith('SERV-IMP-'));
+}
+
 function getStockStatus(p: Product): StockStatus {
+  if (isUnlimitedProduct(p)) return 'Normal';
   if (p.stock <= 0) return 'Agotado';
   if (p.stock < p.minStock) return 'Bajo stock';
   return 'Normal';
@@ -57,6 +64,8 @@ export function Inventory({
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
   const [adjustQty, setAdjustQty] = useState(1);
   const [adjustType, setAdjustType] = useState<'in' | 'out'>('in');
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [deletingProduct, setDeletingProduct] = useState<Product | null>(null);
 
   const activeCategories = propCategories && propCategories.length > 0 ? propCategories : DEFAULT_CATEGORIES;
 
@@ -74,9 +83,10 @@ export function Inventory({
 
   const stats = useMemo(() => {
     const totalProducts = products.length;
-    const lowStock = products.filter((p) => p.stock > 0 && p.stock < p.minStock).length;
-    const outOfStock = products.filter((p) => p.stock <= 0).length;
-    const totalValue = products.reduce((s, p) => s + p.cost * p.stock, 0);
+    const physical = products.filter((p) => !isUnlimitedProduct(p));
+    const lowStock = physical.filter((p) => p.stock > 0 && p.stock < p.minStock).length;
+    const outOfStock = physical.filter((p) => p.stock <= 0).length;
+    const totalValue = physical.reduce((s, p) => s + p.cost * p.stock, 0);
     return { totalProducts, lowStock, outOfStock, totalValue };
   }, [products]);
 
@@ -191,6 +201,7 @@ export function Inventory({
             </thead>
             <tbody>
               {filtered.map((p, i) => {
+                const unlimited = isUnlimitedProduct(p);
                 const status = getStockStatus(p);
                 const catClass = CATEGORY_COLORS[p.category] || 'bg-slate-50 text-slate-700 border-slate-200';
                 return (
@@ -217,11 +228,17 @@ export function Inventory({
                     <td className="px-4 py-3 text-right text-slate-600 font-medium">{formatBs(p.cost)}</td>
                     <td className="px-4 py-3 text-right text-slate-800 font-bold">{formatBs(p.price)}</td>
                     <td className="px-4 py-3 text-center">
-                      <span className={`font-bold ${status === 'Agotado' ? 'text-red-500' : status === 'Bajo stock' ? 'text-orange-500' : 'text-slate-700'}`}>
-                        {p.stock}
-                      </span>
+                      {unlimited ? (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+                          Stock sin límite
+                        </span>
+                      ) : (
+                        <span className={`font-bold ${status === 'Agotado' ? 'text-red-500' : status === 'Bajo stock' ? 'text-orange-500' : 'text-slate-700'}`}>
+                          {p.stock}
+                        </span>
+                      )}
                     </td>
-                    <td className="px-4 py-3 text-center text-slate-400">{p.minStock}</td>
+                    <td className="px-4 py-3 text-center text-slate-400">{unlimited ? '—' : p.minStock}</td>
                     <td className="px-4 py-3 text-center">
                       <span className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${STATUS_BADGE[status]}`}>
                         {status}
@@ -229,35 +246,45 @@ export function Inventory({
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-center gap-1.5">
+                        {!unlimited && (
+                          <>
+                            <button
+                              onClick={() => {
+                                setAdjustingProduct(p);
+                                setAdjustType('in');
+                                setAdjustQty(1);
+                              }}
+                              className="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+                              title="Ajuste rápido (+)"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                setAdjustingProduct(p);
+                                setAdjustType('out');
+                                setAdjustQty(1);
+                              }}
+                              className="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+                              title="Ajuste rápido (-)"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
-                          onClick={() => handleOpenReplenish(p)}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-medium text-xs flex items-center gap-1 transition-colors"
-                          title="Ingresar stock y actualizar precios"
+                          onClick={() => setEditingProduct(p)}
+                          className="w-7 h-7 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 flex items-center justify-center transition-colors cursor-pointer"
+                          title="Editar producto o servicio"
                         >
-                          <Truck className="w-3.5 h-3.5" />
-                          Reabastecer
+                          <Edit3 className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => {
-                            setAdjustingProduct(p);
-                            setAdjustType('in');
-                            setAdjustQty(1);
-                          }}
-                          className="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 flex items-center justify-center transition-colors"
-                          title="Ajuste rápido (+)"
+                          onClick={() => setDeletingProduct(p)}
+                          className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 flex items-center justify-center transition-colors cursor-pointer"
+                          title="Eliminar producto (no afecta ventas pasadas)"
                         >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => {
-                            setAdjustingProduct(p);
-                            setAdjustType('out');
-                            setAdjustQty(1);
-                          }}
-                          className="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 flex items-center justify-center transition-colors"
-                          title="Ajuste rápido (-)"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </td>
@@ -342,6 +369,72 @@ export function Inventory({
           onConfirm={adjustStock}
           onClose={() => setAdjustingProduct(null)}
         />
+      )}
+
+      {/* Edit Product Modal */}
+      {editingProduct && (
+        <EditProductModal
+          product={editingProduct}
+          categories={activeCategories}
+          onOpenNewCategory={() => setCategoryModalOpen(true)}
+          onClose={() => setEditingProduct(null)}
+          onSave={(updated) => {
+            setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            setEditingProduct(null);
+          }}
+        />
+      )}
+
+      {/* Delete Product Confirmation Modal */}
+      {deletingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 animate-fade-in p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md animate-scale-in p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-800">¿Eliminar producto?</h3>
+                <p className="text-xs text-slate-500">Se quitará del catálogo actual de inventario y POS.</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+              <div className={`w-10 h-10 rounded-xl ${deletingProduct.color} flex items-center justify-center text-xl shrink-0`}>
+                {deletingProduct.emoji}
+              </div>
+              <div className="min-w-0">
+                <p className="font-bold text-sm text-slate-800 truncate">{deletingProduct.name}</p>
+                <p className="text-xs text-slate-500">SKU: {deletingProduct.sku} · {formatBs(deletingProduct.price)}</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-500 bg-emerald-50 border border-emerald-100 text-emerald-800 rounded-xl p-3">
+              Las ventas y arqueos realizados anteriormente conservarán intacto su historial y montos.
+            </p>
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeletingProduct(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-600 font-semibold text-sm hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = deletingProduct.id;
+                  setProducts((prev) => prev.filter((p) => p.id !== id));
+                  setDeletingProduct(null);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm shadow transition-colors cursor-pointer"
+              >
+                Eliminar producto
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -550,7 +643,7 @@ function ReplenishStockModal({
                 className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-bold flex items-center gap-1.5 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
-                + Añadir otro dulce
+                Añadir otro dulce
               </button>
             </div>
 
@@ -799,6 +892,7 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
   const [stock, setStock] = useState('');
   const [minStock, setMinStock] = useState('5');
   const [emoji, setEmoji] = useState('🍬');
+  const [isService, setIsService] = useState(category === 'Servicios');
 
   const EMOJI_OPTIONS = [
     // Golosinas, chocolates y repostería
@@ -824,10 +918,11 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
       category,
       cost: parseFloat(cost) || 0,
       price: parseFloat(price) || 0,
-      stock: parseInt(stock) || 0,
-      minStock: parseInt(minStock) || 0,
+      stock: isService ? 999999 : (parseInt(stock) || 0),
+      minStock: isService ? 0 : (parseInt(minStock) || 0),
       emoji,
       color: 'bg-slate-50',
+      isService,
     });
   };
 
@@ -862,7 +957,11 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
               <div className="flex gap-1.5">
                 <select
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setCategory(nextCat);
+                    if (nextCat === 'Servicios') setIsService(true);
+                  }}
                   className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200 cursor-pointer"
                 >
                   {categories.map((c) => (
@@ -921,26 +1020,41 @@ function AddProductModal({ categories, onOpenNewCategory, onClose, onAdd }: AddP
             </FormField>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <FormField label="Stock inicial (unidades)">
-              <input
-                type="number"
-                value={stock}
-                onChange={(e) => setStock(e.target.value)}
-                placeholder="0"
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
-              />
-            </FormField>
-            <FormField label="Alerta stock mínimo">
-              <input
-                type="number"
-                value={minStock}
-                onChange={(e) => setMinStock(e.target.value)}
-                placeholder="5"
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
-              />
-            </FormField>
-          </div>
+          <label className="flex items-center gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isService}
+              onChange={(e) => setIsService(e.target.checked)}
+              className="w-4 h-4 rounded text-indigo-600"
+            />
+            <div>
+              <p className="text-xs font-bold text-indigo-900">Servicio / Stock sin límite</p>
+              <p className="text-[11px] text-indigo-700">Ideal para impresiones o servicios que no agotan inventario.</p>
+            </div>
+          </label>
+
+          {!isService && (
+            <div className="grid grid-cols-2 gap-4">
+              <FormField label="Stock inicial (unidades)">
+                <input
+                  type="number"
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  placeholder="0"
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
+                />
+              </FormField>
+              <FormField label="Alerta stock mínimo">
+                <input
+                  type="number"
+                  value={minStock}
+                  onChange={(e) => setMinStock(e.target.value)}
+                  placeholder="5"
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
+                />
+              </FormField>
+            </div>
+          )}
         </div>
 
         <div className="px-6 py-4 border-t border-slate-200 flex gap-3 sticky bottom-0 bg-white">
@@ -965,6 +1079,216 @@ function FormField({ label, children }: { label: string; children: React.ReactNo
     <div>
       <label className="block text-sm font-semibold text-slate-700 mb-1.5">{label}</label>
       {children}
+    </div>
+  );
+}
+
+/* =========================================================================
+   EDIT PRODUCT MODAL
+   ========================================================================= */
+interface EditProductModalProps {
+  product: Product;
+  categories: string[];
+  onOpenNewCategory: () => void;
+  onClose: () => void;
+  onSave: (updated: Product) => void;
+}
+
+function EditProductModal({ product, categories, onOpenNewCategory, onClose, onSave }: EditProductModalProps) {
+  const [name, setName] = useState(product.name);
+  const [sku, setSku] = useState(product.sku);
+  const [category, setCategory] = useState<Category>(product.category);
+  const [cost, setCost] = useState(String(product.cost));
+  const [price, setPrice] = useState(String(product.price));
+  const [isService, setIsService] = useState(isUnlimitedProduct(product));
+  const [stock, setStock] = useState(String(isUnlimitedProduct(product) ? 0 : product.stock));
+  const [minStock, setMinStock] = useState(String(product.minStock));
+  const [emoji, setEmoji] = useState(product.emoji || '🍬');
+
+  const EMOJI_OPTIONS = [
+    '🍫', '🍬', '🍭', '🐻', '🍩', '🍪', '🧇', '🍰', '🧁', '🍦', '🍧', '🍨', '🎂', '🥧', '🍮', '🍿',
+    '🥤', '🧃', '🧋', '☕', '🍵', '🥛', '🍼', '💧', '🧊',
+    '🍓', '🍒', '🍎', '🍇', '🍉', '🍌', '🍍', '🥭', '🍑', '🍋', '🍊', '🍏', '🥜', '🌰', '🥥', '🍯',
+    '🥨', '🥐', '🥯', '🥞', '🍞',
+    '📄', '📃', '📑', '🖨️', '📋', '📁', '📂', '📦', '🎁', '🛍️', '🎨', '✏️', '🖊️', '🖋️', '📎', '✂️', '🏷️', '🔖', '⭐', '✨', '🎉'
+  ];
+
+  const handleSubmit = () => {
+    if (!name.trim()) return;
+    onSave({
+      ...product,
+      name: name.trim(),
+      sku: sku.trim() || product.sku,
+      category,
+      cost: Math.max(0, parseFloat(cost) || 0),
+      price: Math.max(0, parseFloat(price) || 0),
+      stock: isService ? 999999 : Math.max(0, parseFloat(stock) || 0),
+      minStock: isService ? 0 : Math.max(0, parseFloat(minStock) || 0),
+      emoji,
+      isService,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 animate-fade-in p-4 backdrop-blur-sm">
+      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg animate-scale-in max-h-[90vh] overflow-y-auto">
+        <div className="px-6 py-5 border-b border-slate-200 flex items-center justify-between sticky top-0 bg-white z-10">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sky-50 flex items-center justify-center">
+              <Edit3 className="w-5 h-5 text-sky-600" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-slate-800">Editar producto / servicio</h3>
+              <p className="text-xs text-slate-400">Los cambios no modifican ventas ya realizadas</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="w-9 h-9 rounded-xl hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-600 transition-colors">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-4">
+          <div className="grid grid-cols-3 gap-4">
+            <div className="col-span-2">
+              <FormField label="Nombre">
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
+                />
+              </FormField>
+            </div>
+            <FormField label="SKU">
+              <input
+                type="text"
+                value={sku}
+                onChange={(e) => setSku(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-mono text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
+              />
+            </FormField>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <FormField label="Categoría">
+              <div className="flex gap-1.5">
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200 cursor-pointer"
+                >
+                  {categories.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                  {!categories.includes(category) && <option value={category}>{category}</option>}
+                </select>
+                <button
+                  type="button"
+                  onClick={onOpenNewCategory}
+                  title="Nueva categoría"
+                  className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-brand-600 text-xs font-bold"
+                >
+                  +
+                </button>
+              </div>
+            </FormField>
+
+            <FormField label="Icono">
+              <div className="flex gap-1.5 flex-wrap max-h-32 overflow-y-auto p-1.5 bg-slate-50 rounded-xl border border-slate-200">
+                {EMOJI_OPTIONS.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => setEmoji(e)}
+                    className={`w-8 h-8 rounded-lg text-base flex items-center justify-center transition-all ${
+                      emoji === e ? 'bg-brand-100 ring-2 ring-brand-400 shadow-sm' : 'bg-white hover:bg-slate-100'
+                    }`}
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+            </FormField>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <FormField label="Costo de compra (Bs)">
+              <input
+                type="number"
+                step="0.10"
+                min="0"
+                value={cost}
+                onChange={(e) => setCost(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
+              />
+            </FormField>
+            <FormField label="Precio de venta (Bs)">
+              <input
+                type="number"
+                step="0.10"
+                min="0"
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-brand-200"
+              />
+            </FormField>
+          </div>
+
+          <label className="flex items-center gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isService}
+              onChange={(e) => setIsService(e.target.checked)}
+              className="w-4 h-4 rounded text-indigo-600"
+            />
+            <div>
+              <p className="text-xs font-bold text-indigo-900">Servicio / Stock sin límite</p>
+              <p className="text-[11px] text-indigo-700">Mostrar como "Stock sin límite" y no descontar unidades.</p>
+            </div>
+          </label>
+
+          {!isService && (
+            <div className="grid grid-cols-2 gap-4">
+              <FormField label="Stock actual">
+                <input
+                  type="number"
+                  min="0"
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
+                />
+              </FormField>
+              <FormField label="Stock mínimo">
+                <input
+                  type="number"
+                  min="0"
+                  value={minStock}
+                  onChange={(e) => setMinStock(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200"
+                />
+              </FormField>
+            </div>
+          )}
+        </div>
+
+        <div className="px-6 py-4 border-t border-slate-200 flex gap-3 sticky bottom-0 bg-white">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 py-3 rounded-xl bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200 transition-colors cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={!name.trim() || !price}
+            className="flex-1 py-3 rounded-xl bg-gradient-to-r from-brand-500 to-brand-600 text-white font-bold shadow-lg shadow-brand-200 hover:from-brand-600 hover:to-brand-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          >
+            Guardar cambios
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

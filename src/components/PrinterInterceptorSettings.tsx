@@ -7,7 +7,6 @@ import {
   DollarSign,
   FileText,
   Palette,
-  Play,
   Save,
   Clock,
   Zap,
@@ -33,15 +32,6 @@ export function PrinterInterceptorSettings() {
   const [expandedPrinters, setExpandedPrinters] = useState<Record<string, boolean>>({});
   const [savedSuccess, setSavedSuccess] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState<number>(0);
-  const [simulating, setSimulating] = useState(false);
-  const [simResult, setSimResult] = useState<string | null>(null);
-
-  // Estados del simulador
-  const [simPrinter, setSimPrinter] = useState<string>('');
-  const [simDocName, setSimDocName] = useState('Informe-Final.pdf');
-  const [simPages, setSimPages] = useState<number>(3);
-  const [simIsColor, setSimIsColor] = useState<boolean>(true);
-  const [simPaper, setSimPaper] = useState<'Carta' | 'Oficio' | 'Otro'>('Carta');
 
   const loadData = async () => {
     setLoading(true);
@@ -54,9 +44,6 @@ export function PrinterInterceptorSettings() {
 
       setPrinters(sysPrinters);
       setPendingCount(pending);
-      if (sysPrinters.length > 0 && !simPrinter) {
-        setSimPrinter(sysPrinters[0].name);
-      }
 
       const map: Record<string, PrinterConfig> = {};
       for (const p of sysPrinters) {
@@ -158,46 +145,6 @@ export function PrinterInterceptorSettings() {
       return expandedPrinters[printerName];
     }
     return true;
-  };
-
-  const handleSimulatePrint = async () => {
-    if (!simPrinter) return;
-    setSimulating(true);
-    setSimResult(null);
-    try {
-      const res = await printInterceptorService.handleCapturedJob(
-        {
-          jobId: Math.floor(1000 + Math.random() * 9000),
-          printerName: simPrinter,
-          documentName: simDocName || 'Documento sin título',
-          pages: Number(simPages) || 1,
-          isColor: simIsColor,
-          paperSize: simPaper,
-        },
-        true
-      );
-
-      printInterceptorService.getPendingCount().then(setPendingCount);
-
-      if (!res.handled) {
-        setSimResult(
-          `La impresora "${simPrinter}" no está habilitada. Actívala arriba para que capture impresiones.`
-        );
-      } else if (res.mode === 'direct') {
-        setSimResult(
-          `✅ Venta directa procesada con éxito: Ticket #${res.transaction?.ticketNumber} por Bs ${res.transaction?.total.toFixed(2)}.`
-        );
-      } else {
-        setSimResult(
-          `🔔 ¡Alerta disparada! Trabajo registrado en la Cola de Cobro por Bs ${res.job?.totalPrice.toFixed(2)}. Revisa la notificación emergente en pantalla para registrarlo o cobrarlo.`
-        );
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setSimResult(`Error al simular impresión: ${msg}`);
-    } finally {
-      setSimulating(false);
-    }
   };
 
   return (
@@ -615,110 +562,6 @@ export function PrinterInterceptorSettings() {
             })}
           </div>
         )}
-      </div>
-
-      {/* Simulador Interactivo de Impresiones */}
-      <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <div>
-            <h4 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Play className="w-5 h-5 text-purple-600" />
-              Simulador de Captura de Impresión (Prueba sin gasto de papel)
-            </h4>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Envía un evento de impresión simulado al interceptor para verificar la respuesta del sistema POS.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Impresora Receptora</label>
-            <select
-              value={simPrinter}
-              onChange={(e) => setSimPrinter(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-medium bg-white"
-            >
-              {printers.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre Documento</label>
-            <input
-              type="text"
-              value={simDocName}
-              onChange={(e) => setSimDocName(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-medium"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Páginas</label>
-            <input
-              type="number"
-              min="1"
-              value={simPages}
-              onChange={(e) => setSimPages(parseInt(e.target.value) || 1)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono font-bold"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Modo Color</label>
-            <select
-              value={simIsColor ? 'color' : 'bn'}
-              onChange={(e) => setSimIsColor(e.target.value === 'color')}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-medium bg-white"
-            >
-              <option value="color">🎨 Color</option>
-              <option value="bn">📄 Blanco y Negro</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Tamaño de Papel</label>
-            <select
-              value={simPaper}
-              onChange={(e) => setSimPaper(e.target.value as 'Carta' | 'Oficio' | 'Otro')}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-medium bg-white"
-            >
-              <option value="Carta">Carta (Letter)</option>
-              <option value="Oficio">Oficio (Legal)</option>
-              <option value="Otro">Especial / A4</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-          <div className="flex-1 text-xs">
-            {simResult && (
-              <div
-                className={`p-3 rounded-xl border font-medium ${
-                  simResult.includes('❌') || simResult.includes('Error') || simResult.includes('no está habilitada')
-                    ? 'bg-amber-50 border-amber-200 text-amber-800'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                }`}
-              >
-                {simResult}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleSimulatePrint}
-            disabled={simulating || !simPrinter}
-            className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow transition-all flex items-center justify-center gap-2"
-          >
-            <Play className={`w-4 h-4 ${simulating ? 'animate-spin' : ''}`} />
-            Disparar Simulación de Impresión
-          </button>
-        </div>
       </div>
     </div>
   );

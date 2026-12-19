@@ -6,6 +6,7 @@ import { productService } from './productService';
 import { salesService } from './salesService';
 import { shiftService } from './shiftService';
 import { auditService } from './auditService';
+import { getLocalDateString } from '@/utils/date';
 
 let memoryConfigs: PrinterConfig[] = [];
 let memoryPendingJobs: PendingPrintJob[] = [];
@@ -400,33 +401,14 @@ export const printInterceptorService = {
   },
 
   // --- PROCESAR TRABAJO CAPTURADO ---
-  async handleCapturedJob(payload: CapturedJobPayload, forceSimulate: boolean = false): Promise<{
+  async handleCapturedJob(payload: CapturedJobPayload): Promise<{
     handled: boolean;
     mode?: 'direct' | 'pending';
     job?: PendingPrintJob;
     transaction?: Transaction;
   }> {
-    let config = await this.getConfigForPrinter(payload.printerName);
-    if (!config) {
-      if (forceSimulate) {
-        config = {
-          id: 'sim_default',
-          printerName: payload.printerName,
-          isEnabled: true,
-          mode: 'pending',
-          priceBwLetter: 0.50,
-          priceColorLetter: 1.50,
-          priceBwLegal: 0.70,
-          priceColorLegal: 2.00,
-          priceBwOther: 1.00,
-          priceColorOther: 3.00,
-          defaultPaymentMethod: 'Efectivo',
-          updatedAt: new Date().toISOString(),
-        };
-      } else {
-        return { handled: false };
-      }
-    } else if (!config.isEnabled && !forceSimulate) {
+    const config = await this.getConfigForPrinter(payload.printerName);
+    if (!config || !config.isEnabled) {
       return { handled: false };
     }
 
@@ -440,7 +422,7 @@ export const printInterceptorService = {
     const timestamp = new Date().toISOString();
     const pendingJobId = `job_${Date.now()}_${payload.jobId}`;
 
-    const effectiveMode = forceSimulate ? 'pending' : (config.mode || 'pending');
+    const effectiveMode = config.mode || 'pending';
 
     const newJob: PendingPrintJob = {
       id: pendingJobId,
@@ -490,7 +472,7 @@ export const printInterceptorService = {
       const transaction: Transaction = {
         id: transactionId,
         ticketNumber,
-        date: now.toISOString().split('T')[0],
+        date: getLocalDateString(now),
         time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         cashier: currentShift?.cashier || 'Sistema Automático',
         items: [
@@ -591,10 +573,7 @@ export const printInterceptorService = {
   // --- TAURI INTEGRATION ---
   async getSystemPrinters(): Promise<{ name: string; is_default: boolean; is_online: boolean }[]> {
     if (!isTauri()) {
-      return [
-        { name: 'Impresora Virtual Mostrador', is_default: true, is_online: true },
-        { name: 'Impresora Color Epson L3150', is_default: false, is_online: true },
-      ];
+      return [];
     }
     try {
       return await invoke<{ name: string; is_default: boolean; is_online: boolean }[]>('get_system_printers');
